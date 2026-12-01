@@ -9,6 +9,11 @@ import { Unit } from '../src/modules/organisation/unit.model.js';
 import { University } from '../src/modules/institutes/university.model.js';
 import { Department } from '../src/modules/institutes/department.model.js';
 import { Affiliation } from '../src/modules/institutes/affiliation.model.js';
+import { GENDERS } from '../src/constants/genders.js';
+import { CATEGORIES } from '../src/constants/categories.js';
+import { ClearanceItem } from '../src/modules/clearance/clearanceItem.model.js';
+import { ClearanceApplication } from '../src/modules/clearance/clearanceApplication.model.js';
+import { Student } from '../src/modules/students/student.model.js';
 import { OWNER_TYPES } from '../src/constants/ownerTypes.js';
 import { ROLE_TEMPLATES } from '../src/constants/roleTemplates.js';
 import { startDb, stopDb } from './helpers/db.js';
@@ -45,6 +50,7 @@ test('only the Super Admin can see or change the organisation', async () => {
     ROLE_TEMPLATES.length,
     ROLE_TEMPLATES.length,
   ]);
+  expect(res.body.data.institutes.map((i) => i.roleSharingMode)).toEqual(['separate', 'separate']);
 });
 
 test('while separate, an SSISM-only user cannot open SSEC', async () => {
@@ -75,6 +81,40 @@ test('combining: one shared role list, one role per user that works in both inst
   expect(res.status).toBe(201);
   const unitId = res.body.data._id;
 
+  // The organisation overview exposes shared mode and institute-wise counts.
+  const overview = await request(app).get('/api/v1/organisation').set(superAdmin);
+  expect(overview.status).toBe(200);
+
+  const unitOverview = overview.body.data.units.find((item) => String(item.id) === String(unitId));
+
+  expect(unitOverview).toMatchObject({
+    name: 'Sant Singaji Education Society',
+    roleSharingMode: 'shared',
+    roleCount: ROLE_TEMPLATES.length,
+    userCount: expect.any(Number),
+  });
+
+  expect(unitOverview.institutes).toHaveLength(2);
+
+  for (const institute of unitOverview.institutes) {
+    expect(institute).toMatchObject({
+      name: expect.any(String),
+      shortCode: expect.any(String),
+      roleCount: ROLE_TEMPLATES.length,
+      userCount: expect.any(Number),
+    });
+  }
+
+  for (const instituteId of combineBody().instituteIds) {
+    const institute = overview.body.data.institutes.find((item) => String(item.id) === instituteId);
+
+    expect(institute).toMatchObject({
+      roleSharingMode: 'shared',
+      roleCount: ROLE_TEMPLATES.length,
+      userCount: expect.any(Number),
+    });
+  }
+
   // Roles: SSISM's moved to the unit, SSEC's removed
   const ownerRoles = (ownerType, ownerId) =>
     Role.countDocuments({ tenantId: world.tenantId, ownerType, ownerId });
@@ -104,7 +144,53 @@ test('combining: one shared role list, one role per user that works in both inst
     'Sant Singaji Education Society',
   ]);
 });
+test('Super Admin can view unit details with institute-wise role and staff counts', async () => {
+  const unit = await Unit.findOne({ tenantId: world.tenantId });
 
+  const res = await request(app).get(`/api/v1/organisation/units/${unit._id}`).set(superAdmin);
+
+  expect(res.status).toBe(200);
+
+  expect(res.body.data).toMatchObject({
+    id: String(unit._id),
+    name: 'Sant Singaji Education Society',
+    roleSharingMode: 'shared',
+    roleCount: ROLE_TEMPLATES.length,
+    userCount: expect.any(Number),
+  });
+
+  expect(res.body.data.institutes).toHaveLength(2);
+
+  for (const institute of res.body.data.institutes) {
+    expect(institute).toMatchObject({
+      roleSharingMode: 'shared',
+      roleCount: ROLE_TEMPLATES.length,
+      userCount: expect.any(Number),
+    });
+
+    expect(institute.roles).toHaveLength(ROLE_TEMPLATES.length);
+  }
+
+  const admin = await headersFor(app, world.users.admin, world.institutes.ssism);
+
+  const forbidden = await request(app).get(`/api/v1/organisation/units/${unit._id}`).set(admin);
+
+  expect(forbidden.status).toBe(403);
+});
+
+test('unit detail returns 404 for a unit that does not exist', async () => {
+  const res = await request(app)
+    .get('/api/v1/organisation/units/aaaaaaaaaaaaaaaaaaaaaaaa')
+    .set(superAdmin);
+
+  expect(res.status).toBe(404);
+});
+
+test('unit detail validates an invalid unit id', async () => {
+  const res = await request(app).get('/api/v1/organisation/units/invalid-id').set(superAdmin);
+
+  expect(res.status).toBe(400);
+});
 test('an institute already in a unit cannot be combined again', async () => {
   const res = await request(app)
     .post('/api/v1/organisation/units')
@@ -330,4 +416,232 @@ describe('adding and editing institutes, and moving one institute in or out of a
     const unit = await Unit.findOne({ tenantId: world.tenantId, _id: combined.body.data._id });
     expect(unit.instituteIds).toHaveLength(3);
   });
+});
+
+test('cannot change or remove an affiliation referenced by courses', async () => {
+  const instituteId = String(world.institutes.ssism._id);
+
+  const affiliation = await Affiliation.findOne({
+    tenantId: world.tenantId,
+    instituteId: world.institutes.ssism._id,
+  });
+
+  const originalAffiliationId = String(affiliation._id);
+  const originalUniversityId = String(affiliation.universityId);
+
+  const anotherUniversity = await University.create({
+    name: 'Test University',
+    shortCode: 'TESTU',
+    enrollmentLabel: 'Test University Enrollment No.',
+  });
+
+  const changeUniversity = await request(app)
+    .patch(`/api/v1/organisation/institutes/${instituteId}`)
+    .set(superAdmin)
+    .send({ universityId: String(anotherUniversity._id) });
+
+  expect(changeUniversity.status).toBe(409);
+
+  const removeAffiliation = await request(app)
+    .patch(`/api/v1/organisation/institutes/${instituteId}`)
+    .set(superAdmin)
+    .send({ universityId: null });
+
+  expect(removeAffiliation.status).toBe(409);
+
+  const savedAffiliation = await Affiliation.findOne({
+    tenantId: world.tenantId,
+    instituteId: world.institutes.ssism._id,
+    _id: originalAffiliationId,
+  });
+
+  expect(savedAffiliation).not.toBeNull();
+  expect(String(savedAffiliation.universityId)).toBe(originalUniversityId);
+});
+
+test('cannot delete a department referenced by a clearance item', async () => {
+  const institute = world.institutes.ssism;
+
+  const department = await Department.create({
+    tenantId: world.tenantId,
+    instituteId: institute._id,
+    name: 'Clearance Reference Test',
+  });
+
+  const student = await Student.create({
+    tenantId: world.tenantId,
+    instituteId: institute._id,
+    universityId: world.affiliations.SSISM.universityId,
+    scholarNo: 'DEPT-CLR-001',
+    name: 'Department Test Student',
+    fatherName: 'Test Father',
+    dob: new Date('2005-01-15'),
+    gender: GENDERS.MALE,
+    category: CATEGORIES.GEN,
+    admissionDate: new Date('2024-07-01'),
+    courseId: world.courses.SSISM._id,
+  });
+
+  const application = await ClearanceApplication.create({
+    tenantId: world.tenantId,
+    instituteId: institute._id,
+    studentId: student._id,
+    lastClassAttended: 'BCA 3rd Year',
+    leavingReason: 'Course Completed',
+  });
+
+  await ClearanceItem.create({
+    tenantId: world.tenantId,
+    instituteId: institute._id,
+    applicationId: application._id,
+    studentId: student._id,
+    departmentId: department._id,
+    status: 'PENDING',
+  });
+
+  const response = await request(app)
+    .delete(`/api/v1/organisation/institutes/${institute._id}/departments/${department._id}`)
+    .set(superAdmin);
+
+  expect(response.status).toBe(409);
+
+  expect(
+    await Department.exists({
+      tenantId: world.tenantId,
+      instituteId: institute._id,
+      _id: department._id,
+    }),
+  ).toBeTruthy();
+});
+
+test('cannot delete a department assigned to a staff member', async () => {
+  const institute = world.institutes.ssism;
+
+  const department = await Department.create({
+    tenantId: world.tenantId,
+    instituteId: institute._id,
+    name: 'Staff Assignment Test',
+  });
+
+  const staff = world.users.ssismAdmin;
+  const accessEntry = staff.access.find((entry) => String(entry.ownerId) === String(institute._id));
+
+  if (!accessEntry) {
+    throw new Error('Could not find SSISM staff access entry in test fixture.');
+  }
+
+  const originalDepartmentIds = [...accessEntry.departmentIds];
+
+  try {
+    accessEntry.departmentIds = [...originalDepartmentIds, department._id];
+    await staff.save();
+
+    const response = await request(app)
+      .delete(`/api/v1/organisation/institutes/${institute._id}/departments/${department._id}`)
+      .set(superAdmin);
+
+    expect(response.status).toBe(409);
+
+    expect(
+      await Department.exists({
+        tenantId: world.tenantId,
+        instituteId: institute._id,
+        _id: department._id,
+      }),
+    ).toBeTruthy();
+  } finally {
+    accessEntry.departmentIds = originalDepartmentIds;
+    await staff.save();
+  }
+});
+
+test('organisation asset, affiliation and department requirements', async () => {
+  const instituteId = String(world.institutes.ssism._id);
+  const png = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
+
+  const upload = await request(app)
+    .post(`/api/v1/organisation/institutes/${instituteId}/assets/logo`)
+    .set(superAdmin)
+    .attach('file', png, { filename: 'logo.png', contentType: 'image/png' });
+  expect(upload.status).toBe(200);
+  expect(upload.body.data.logo).toBeTruthy();
+
+  const originalAffiliation = await Affiliation.findOne({
+    tenantId: world.tenantId,
+    instituteId: world.institutes.ssism._id,
+  });
+  const originalAffiliationId = String(originalAffiliation._id);
+
+  const affiliationUpdate = await request(app)
+    .patch(`/api/v1/organisation/institutes/${instituteId}`)
+    .set(superAdmin)
+    .send({ affiliatedTo: 2030 });
+  expect(affiliationUpdate.status).toBe(200);
+
+  const affiliation = await Affiliation.findOne({
+    tenantId: world.tenantId,
+    instituteId: world.institutes.ssism._id,
+  });
+  expect(affiliation.toYear).toBe(2030);
+  expect(String(affiliation._id)).toBe(originalAffiliationId);
+
+  const invalidAffiliation = await request(app)
+    .patch(`/api/v1/organisation/institutes/${instituteId}`)
+    .set(superAdmin)
+    .send({ affiliatedTo: 2000 });
+  expect(invalidAffiliation.status).toBe(400);
+
+  const created = await request(app)
+    .post(`/api/v1/organisation/institutes/${instituteId}/departments`)
+    .set(superAdmin)
+    .send({ name: 'Temporary Department', order: 9, mandatory: false });
+  expect(created.status).toBe(201);
+
+  const departmentId = created.body.data._id;
+  expect(created.body.data).toMatchObject({
+    name: 'Temporary Department',
+    order: 9,
+    mandatory: false,
+  });
+
+  const listed = await request(app)
+    .get(`/api/v1/organisation/institutes/${instituteId}/departments`)
+    .set(superAdmin);
+  expect(listed.status).toBe(200);
+  expect(listed.body.data.map((d) => d._id)).toContain(departmentId);
+
+  const updated = await request(app)
+    .patch(`/api/v1/organisation/institutes/${instituteId}/departments/${departmentId}`)
+    .set(superAdmin)
+    .send({ name: 'Updated Temporary Department', mandatory: true });
+  expect(updated.status).toBe(200);
+  expect(updated.body.data).toMatchObject({
+    name: 'Updated Temporary Department',
+    mandatory: true,
+  });
+
+  const deleted = await request(app)
+    .delete(`/api/v1/organisation/institutes/${instituteId}/departments/${departmentId}`)
+    .set(superAdmin);
+  expect(deleted.status).toBe(200);
+  expect(
+    await Department.exists({
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+      _id: departmentId,
+    }),
+  ).toBeFalsy();
+
+  const overview = await request(app).get('/api/v1/organisation').set(superAdmin);
+  expect(overview.status).toBe(200);
+  const ssism = overview.body.data.institutes.find((i) => String(i.id) === instituteId);
+  expect(ssism).toEqual(
+    expect.objectContaining({
+      logo: upload.body.data.logo,
+      departmentCount: expect.any(Number),
+      studentCount: expect.any(Number),
+      departments: expect.any(Array),
+      affiliations: expect.any(Array),
+    }),
+  );
 });

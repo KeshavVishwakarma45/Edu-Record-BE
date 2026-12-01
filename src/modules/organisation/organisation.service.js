@@ -1,14 +1,21 @@
 import { Unit } from './unit.model.js';
 import { Institute } from '../institutes/institute.model.js';
+import { Tenant } from '../institutes/tenant.model.js';
 import { Department } from '../institutes/department.model.js';
 import { Affiliation } from '../institutes/affiliation.model.js';
 import { University } from '../institutes/university.model.js';
 import { Role } from '../roles/role.model.js';
 import { User } from '../users/user.model.js';
+import { ClearanceItem } from '../clearance/clearanceItem.model.js';
+import { Student } from '../students/student.model.js';
+import { Course } from '../courses/course.model.js';
+import { File } from '../files/file.model.js';
+import * as storage from '../../utils/storage.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { audit } from '../../utils/audit.js';
 import { withTransaction } from '../../utils/transaction.js';
 import { roleUsedIn } from '../../utils/access.js';
+import { PERMISSIONS } from '../../constants/permissions.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { OWNER_TYPES } from '../../constants/ownerTypes.js';
 import { ROLE_TEMPLATES } from '../../constants/roleTemplates.js';
@@ -25,14 +32,41 @@ const key = (name) => name.trim().toLowerCase();
 // Institutes, units and how many roles and users each owner has (the Organisation screen)
 export async function overview(req) {
   const tenantId = req.scope.tenantId;
-  const [institutes, units, roles, users, affiliations, universities] = await Promise.all([
+
+  const [
+    tenant,
+    superAdmin,
+    institutes,
+    units,
+    roles,
+    users,
+    affiliations,
+    universities,
+    departments,
+    courses,
+    studentCounts,
+  ] = await Promise.all([
+    Tenant.findById(tenantId).select('name address contact status plan').lean(),
+    User.findOne({ tenantId, isSuperAdmin: true })
+      .select('name email mobile status signatureImage')
+      .lean(),
     Institute.find({ tenantId }).sort({ name: 1 }).lean(),
     Unit.find({ tenantId }).sort({ name: 1 }).lean(),
-    Role.find({ tenantId }).select('ownerId name instituteIds').sort({ name: 1 }).lean(),
-    User.find({ tenantId }).select('access').lean(),
+    Role.find({ tenantId })
+      .select('ownerType ownerId name permissions instituteIds')
+      .sort({ name: 1 })
+      .lean(),
+    User.find({ tenantId }).select('name email mobile status isSuperAdmin access').lean(),
     Affiliation.find({ tenantId }).lean(),
     University.find().select('name').lean(),
+    Department.find({ tenantId }).sort({ order: 1, name: 1 }).lean(),
+    Course.find({ tenantId }).sort({ name: 1 }).lean(),
+    Student.aggregate([
+      { $match: { tenantId, deletedAt: null } },
+      { $group: { _id: '$instituteId', count: { $sum: 1 } } },
+    ]),
   ]);
+
   const count = (items, getIds) => {
     const map = new Map();
     items.forEach((item) =>
@@ -40,56 +74,238 @@ export async function overview(req) {
     );
     return map;
   };
-  const rolesPerOwner = count(roles, (r) => [r.ownerId]);
-  const usersPerOwner = count(users, (u) => u.access.map((a) => a.ownerId));
+
+  const rolesPerOwner = count(roles, (role) => [role.ownerId]);
+  const usersPerOwner = count(users, (user) => [
+    ...new Set(user.access.map((entry) => String(entry.ownerId))),
+  ]);
+
   const stats = (id) => ({
     roleCount: rolesPerOwner.get(String(id)) ?? 0,
     userCount: usersPerOwner.get(String(id)) ?? 0,
   });
-  const universityName = new Map(universities.map((u) => [String(u._id), u.name]));
-  const universitiesOf = (instituteId) =>
+
+  const universityName = new Map(
+    universities.map((university) => [String(university._id), university.name]),
+  );
+  const studentsPerInstitute = new Map(studentCounts.map((item) => [String(item._id), item.count]));
+  const unitById = new Map(units.map((unit) => [String(unit._id), unit]));
+  const roleById = new Map(roles.map((role) => [String(role._id), role]));
+
+  const affiliationsOf = (instituteId) =>
     affiliations
-      .filter((a) => String(a.instituteId) === String(instituteId))
-      .map((a) => universityName.get(String(a.universityId)))
-      .filter(Boolean);
-  // A member of a unit: the unit roles it uses, and the unit staff who can open it
+      .filter((affiliation) => String(affiliation.instituteId) === String(instituteId))
+      .map((affiliation) => ({
+        universityId: affiliation.universityId,
+        universityName: universityName.get(String(affiliation.universityId)) ?? null,
+        fromYear: affiliation.fromYear,
+        toYear: affiliation.toYear,
+      }));
+
+  const coursesOf = (instituteId) =>
+    courses
+      .filter((course) => String(course.instituteId) === String(instituteId))
+      .map((course) => ({
+        id: course._id,
+        name: course.name,
+        shortCode: course.shortCode,
+        branch: course.branch,
+        pattern: course.pattern,
+        duration: course.duration,
+        examTerms: course.examTerms,
+        affiliationId: course.affiliationId,
+      }));
+
+  const departmentsOf = (institute) => {
+    const ownerType = institute.unitId ? UNIT : INSTITUTE;
+    const ownerId = institute.unitId ?? institute._id;
+
+    return departments
+      .filter((department) => String(department.instituteId) === String(institute._id))
+      .map((department) => {
+        const inCharges = users.flatMap((user) =>
+          user.access
+            .filter(
+              (entry) =>
+                entry.ownerType === ownerType &&
+                String(entry.ownerId) === String(ownerId) &&
+                (entry.departmentIds ?? []).some((id) => String(id) === String(department._id)),
+            )
+            .map((entry) => {
+              const role = roleById.get(String(entry.roleId));
+              return {
+                id: user._id,
+                name: user.name,
+                mobile: user.mobile ?? null,
+                email: user.email,
+                status: user.status,
+                roleId: role?._id ?? entry.roleId,
+                roleName: role?.name ?? null,
+              };
+            }),
+        );
+
+        return {
+          id: department._id,
+          name: department.name,
+          order: department.order,
+          mandatory: department.mandatory,
+          inCharges,
+          inChargeCount: inCharges.length,
+        };
+      });
+  };
+
+  const adminsOf = (institute) => {
+    const ownerType = institute.unitId ? UNIT : INSTITUTE;
+    const ownerId = institute.unitId ?? institute._id;
+
+    return users.flatMap((user) =>
+      user.access
+        .filter((entry) => {
+          if (entry.ownerType !== ownerType || String(entry.ownerId) !== String(ownerId)) {
+            return false;
+          }
+
+          const role = roleById.get(String(entry.roleId));
+          if (!role || !roleUsedIn(role, institute._id)) return false;
+
+          return (
+            role.permissions.includes(PERMISSIONS.USERS_MANAGE) ||
+            role.permissions.includes(PERMISSIONS.ROLES_MANAGE)
+          );
+        })
+        .map((entry) => {
+          const role = roleById.get(String(entry.roleId));
+          const canManage = role.permissions.includes(PERMISSIONS.USERS_MANAGE);
+
+          return {
+            id: user._id,
+            name: user.name,
+            email: user.email,
+            mobile: user.mobile ?? null,
+            status: user.status,
+            roleId: role._id,
+            roleName: role.name,
+            level: role.ownerType,
+            canManage,
+            canManageRoles: role.permissions.includes(PERMISSIONS.ROLES_MANAGE),
+          };
+        }),
+    );
+  };
+
+  // A member of a unit uses only the unit roles allowed for that institute.
   const memberStats = (institute) => {
     const used = roles.filter(
-      (r) => String(r.ownerId) === String(institute.unitId) && roleUsedIn(r, institute._id),
+      (role) =>
+        role.ownerType === UNIT &&
+        String(role.ownerId) === String(institute.unitId) &&
+        roleUsedIn(role, institute._id),
     );
-    const usedIds = new Set(used.map((r) => String(r._id)));
-    const staff = users.filter((u) =>
-      u.access.some(
-        (a) => String(a.ownerId) === String(institute.unitId) && usedIds.has(String(a.roleId)),
+    const usedIds = new Set(used.map((role) => String(role._id)));
+    const staff = users.filter((user) =>
+      user.access.some(
+        (entry) =>
+          entry.ownerType === UNIT &&
+          String(entry.ownerId) === String(institute.unitId) &&
+          usedIds.has(String(entry.roleId)),
       ),
     );
-    return { roleIds: used.map((r) => r._id), roleCount: used.length, userCount: staff.length };
+
+    return {
+      roleIds: used.map((role) => role._id),
+      roleCount: used.length,
+      userCount: staff.length,
+    };
   };
+
   return {
-    institutes: institutes.map((i) => ({
-      id: i._id,
-      name: i.name,
-      shortCode: i.shortCode,
-      address: i.address,
-      website: i.website,
-      principalName: i.principalName,
-      universities: universitiesOf(i._id),
-      unitId: i.unitId,
-      ...(i.unitId ? memberStats(i) : stats(i._id)),
-    })),
-    units: units.map((u) => ({
-      id: u._id,
-      name: u.name,
-      instituteIds: u.instituteIds,
-      // The unit's roles (each member institute ticks the ones it uses)
-      roles: roles
-        .filter((r) => String(r.ownerId) === String(u._id))
-        .map((r) => ({ id: r._id, name: r.name })),
-      ...stats(u._id),
-    })),
+    society: tenant
+      ? {
+          id: tenant._id,
+          name: tenant.name,
+          address: tenant.address,
+          contact: tenant.contact,
+          status: tenant.status,
+          plan: tenant.plan,
+        }
+      : null,
+    superAdmin: superAdmin
+      ? {
+          id: superAdmin._id,
+          name: superAdmin.name,
+          email: superAdmin.email,
+          mobile: superAdmin.mobile ?? null,
+          status: superAdmin.status,
+          signatureImage: superAdmin.signatureImage ?? null,
+        }
+      : null,
+    institutes: institutes.map((institute) => {
+      const instituteDepartments = departmentsOf(institute);
+
+      return {
+        id: institute._id,
+        name: institute.name,
+        shortCode: institute.shortCode,
+        address: institute.address,
+        website: institute.website,
+        principalName: institute.principalName,
+        logo: institute.logo,
+        principalSignature: institute.principalSignature,
+        sealImage: institute.sealImage,
+        universities: affiliationsOf(institute._id)
+          .map((affiliation) => affiliation.universityName)
+          .filter(Boolean),
+        affiliations: affiliationsOf(institute._id),
+        courses: coursesOf(institute._id),
+        admins: adminsOf(institute),
+        departments: instituteDepartments,
+        departmentCount: instituteDepartments.length,
+        studentCount: studentsPerInstitute.get(String(institute._id)) ?? 0,
+        unitId: institute.unitId,
+        roleSharingMode: institute.unitId ? 'shared' : 'separate',
+        unit: institute.unitId
+          ? {
+              id: unitById.get(String(institute.unitId))?._id ?? institute.unitId,
+              name: unitById.get(String(institute.unitId))?.name ?? null,
+            }
+          : null,
+        ...(institute.unitId ? memberStats(institute) : stats(institute._id)),
+      };
+    }),
+    units: units.map((unit) => {
+      const memberInstitutes = institutes.filter(
+        (institute) => String(institute.unitId) === String(unit._id),
+      );
+
+      return {
+        id: unit._id,
+        name: unit.name,
+        roleSharingMode: 'shared',
+        instituteIds: unit.instituteIds,
+
+        institutes: memberInstitutes.map((institute) => {
+          const instituteStats = memberStats(institute);
+
+          return {
+            id: institute._id,
+            name: institute.name,
+            shortCode: institute.shortCode,
+            roleCount: instituteStats.roleCount,
+            userCount: instituteStats.userCount,
+          };
+        }),
+
+        roles: roles
+          .filter((role) => role.ownerType === UNIT && String(role.ownerId) === String(unit._id))
+          .map((role) => ({ id: role._id, name: role.name })),
+
+        ...stats(unit._id),
+      };
+    }),
   };
 }
-
 // The university choices for the Add institute form (a shared master, no tenant)
 export async function universities() {
   const rows = await University.find().sort({ name: 1 }).lean();
@@ -102,8 +318,15 @@ export async function universities() {
 // (using the unit's roles). It also gets its affiliation and the default clearance departments.
 export async function createInstitute(req, data) {
   const tenantId = req.scope.tenantId;
-  const { universityId, affiliatedFrom, unitId, defaultDepartments, roleTemplates, ...fields } =
-    data;
+  const {
+    universityId,
+    affiliatedFrom,
+    affiliatedTo,
+    unitId,
+    defaultDepartments,
+    roleTemplates,
+    ...fields
+  } = data;
   return withTransaction(async (session) => {
     const unit = unitId ? await Unit.findOne({ tenantId, _id: unitId }).session(session) : null;
     if (unitId && !unit) throw ApiError.badRequest('That unit does not exist');
@@ -114,7 +337,17 @@ export async function createInstitute(req, data) {
     );
     const scope = { tenantId, instituteId: institute._id, createdBy: req.user.id };
     if (universityId) {
-      await Affiliation.create([{ ...scope, universityId, fromYear: affiliatedFrom }], { session });
+      await Affiliation.create(
+        [
+          {
+            ...scope,
+            universityId,
+            fromYear: affiliatedFrom,
+            toYear: affiliatedTo ?? null,
+          },
+        ],
+        { session },
+      );
     }
     if (defaultDepartments) {
       await Department.create(
@@ -148,14 +381,110 @@ export async function createInstitute(req, data) {
 // Name, address, website and principal. The short code never changes: it is printed in TC numbers.
 // roleIds (institutes in a unit only): which of the unit's roles this institute uses. Staff whose
 // role is not ticked can no longer open this institute (they keep the other institutes).
-export async function updateInstitute(req, id, { roleIds, ...changes }) {
+export async function updateInstitute(
+  req,
+  id,
+  { roleIds, universityId, affiliatedFrom, affiliatedTo, ...changes },
+) {
   const tenantId = req.scope.tenantId;
   return withTransaction(async (session) => {
     const institute = await Institute.findOne({ tenantId, _id: id }).session(session);
     if (!institute) throw ApiError.notFound('Institute not found');
+
     const before = institute.toObject();
     institute.set({ ...changes, updatedBy: req.user.id });
     await institute.save({ session });
+
+    const affiliationProvided =
+      Object.hasOwn(arguments[2] ?? {}, 'universityId') ||
+      Object.hasOwn(arguments[2] ?? {}, 'affiliatedFrom') ||
+      Object.hasOwn(arguments[2] ?? {}, 'affiliatedTo');
+
+    if (affiliationProvided) {
+      const existingAffiliations = await Affiliation.find({
+        tenantId,
+        instituteId: institute._id,
+      }).session(session);
+
+      if (existingAffiliations.length > 1) {
+        throw ApiError.conflict(
+          'Multiple affiliations exist for this institute. Resolve them before editing the affiliation.',
+        );
+      }
+
+      const existingAffiliation = existingAffiliations[0] ?? null;
+
+      const targetUniversityId =
+        universityId !== undefined ? universityId : existingAffiliation?.universityId;
+
+      const courseReference = existingAffiliation
+        ? await Course.exists({
+            tenantId,
+            instituteId: institute._id,
+            affiliationId: existingAffiliation._id,
+          }).session(session)
+        : null;
+
+      if (!targetUniversityId) {
+        if (courseReference) {
+          throw ApiError.conflict(
+            'Cannot remove this affiliation because courses are linked to it. Reassign those courses first.',
+          );
+        }
+
+        await Affiliation.deleteMany({ tenantId, instituteId: institute._id }, { session });
+      } else {
+        const universityChanged =
+          existingAffiliation &&
+          String(existingAffiliation.universityId) !== String(targetUniversityId);
+
+        if (courseReference && universityChanged) {
+          throw ApiError.conflict(
+            'Cannot change this university because courses are linked to the existing affiliation.',
+          );
+        }
+
+        const fromYear = affiliatedFrom ?? existingAffiliation?.fromYear;
+
+        if (fromYear === null || fromYear === undefined) {
+          throw ApiError.badRequest('Affiliation start year is required');
+        }
+
+        const toYear =
+          affiliatedTo !== undefined ? affiliatedTo : (existingAffiliation?.toYear ?? null);
+
+        if (toYear !== null && toYear !== undefined && toYear < fromYear) {
+          throw ApiError.badRequest('Affiliation end year cannot be before start year');
+        }
+
+        if (existingAffiliation) {
+          existingAffiliation.set({
+            universityId: targetUniversityId,
+            fromYear,
+            toYear,
+            updatedBy: req.user.id,
+          });
+
+          await existingAffiliation.save({ session });
+        } else {
+          await Affiliation.create(
+            [
+              {
+                tenantId,
+                instituteId: institute._id,
+                universityId: targetUniversityId,
+                fromYear,
+                toYear,
+                createdBy: req.user.id,
+                updatedBy: req.user.id,
+              },
+            ],
+            { session },
+          );
+        }
+      }
+    }
+
     let rolesUsed;
     if (roleIds) {
       if (!institute.unitId) {
@@ -214,6 +543,118 @@ export async function renameUnit(req, id, { name }) {
   await unit.save();
   await audit(req, AUDIT_ACTIONS.UPDATE, 'unit', unit._id, before, unit);
   return unit;
+}
+export async function getUnitById(req, id) {
+  const tenantId = req.scope.tenantId;
+
+  const unit = await Unit.findOne({ tenantId, _id: id }).lean();
+
+  if (!unit) {
+    throw ApiError.notFound('Unit not found');
+  }
+
+  const [institutes, roles, users] = await Promise.all([
+    Institute.find({
+      tenantId,
+      _id: { $in: unit.instituteIds },
+    })
+      .sort({ name: 1 })
+      .lean(),
+
+    Role.find({
+      tenantId,
+      ownerType: UNIT,
+      ownerId: unit._id,
+    })
+      .sort({ name: 1 })
+      .lean(),
+
+    User.find({
+      tenantId,
+      access: {
+        $elemMatch: {
+          ownerType: UNIT,
+          ownerId: unit._id,
+        },
+      },
+    })
+      .select('name email mobile status access')
+      .lean(),
+  ]);
+
+  const memberIds = institutes.map((institute) => String(institute._id));
+
+  const rolesForInstitute = (instituteId) => roles.filter((role) => roleUsedIn(role, instituteId));
+
+  const staffForInstitute = (instituteId) => {
+    const availableRoleIds = new Set(
+      rolesForInstitute(instituteId).map((role) => String(role._id)),
+    );
+
+    return users.filter((user) =>
+      user.access.some(
+        (entry) =>
+          entry.ownerType === UNIT &&
+          String(entry.ownerId) === String(unit._id) &&
+          availableRoleIds.has(String(entry.roleId)),
+      ),
+    );
+  };
+
+  const allAvailableRoleIds = new Set(
+    institutes.flatMap((institute) =>
+      rolesForInstitute(institute._id).map((role) => String(role._id)),
+    ),
+  );
+
+  const unitStaff = users.filter((user) =>
+    user.access.some(
+      (entry) =>
+        entry.ownerType === UNIT &&
+        String(entry.ownerId) === String(unit._id) &&
+        allAvailableRoleIds.has(String(entry.roleId)),
+    ),
+  );
+
+  return {
+    id: unit._id,
+    name: unit.name,
+    tenantId: unit.tenantId,
+    roleSharingMode: 'shared',
+    instituteIds: unit.instituteIds,
+
+    roleCount: roles.length,
+    userCount: unitStaff.length,
+
+    roles: roles.map((role) => ({
+      id: role._id,
+      name: role.name,
+      description: role.description ?? null,
+      permissions: role.permissions,
+      availableInInstituteIds: memberIds.filter((instituteId) => roleUsedIn(role, instituteId)),
+    })),
+
+    institutes: institutes.map((institute) => {
+      const availableRoles = rolesForInstitute(institute._id);
+      const staff = staffForInstitute(institute._id);
+
+      return {
+        id: institute._id,
+        name: institute.name,
+        shortCode: institute.shortCode,
+        unitId: institute.unitId,
+        roleSharingMode: 'shared',
+        roleCount: availableRoles.length,
+        userCount: staff.length,
+
+        roles: availableRoles.map((role) => ({
+          id: role._id,
+          name: role.name,
+          permissions: role.permissions,
+        })),
+      };
+    }),
+  };
 }
 
 // Works out what combining would do, without changing anything. Used by the preview and by
@@ -625,4 +1066,190 @@ export async function removeFromUnit(req, unitId, { instituteId }) {
     );
     return result;
   });
+}
+
+// Institute assets: logo, principal signature and seal image.
+const INSTITUTE_ASSETS = new Set(['logo', 'principalSignature', 'sealImage']);
+
+async function findOrganisationInstitute(req, id) {
+  const institute = await Institute.findOne({
+    tenantId: req.scope.tenantId,
+    _id: id,
+  });
+
+  if (!institute) throw ApiError.notFound('Institute not found');
+  return institute;
+}
+
+export async function uploadAsset(req, id, asset, uploaded) {
+  if (!INSTITUTE_ASSETS.has(asset)) {
+    throw ApiError.badRequest('Invalid institute asset');
+  }
+
+  if (!uploaded) {
+    throw ApiError.badRequest('Please upload an image file');
+  }
+
+  const institute = await findOrganisationInstitute(req, id);
+  const before = institute.toObject();
+  const oldFileId = institute[asset];
+
+  // Save the new file against the target institute, not the Super Admin scope.
+  const newFile = await storage.save(req, uploaded, null, institute._id);
+
+  institute[asset] = newFile._id;
+  institute.updatedBy = req.user.id;
+
+  try {
+    await institute.save();
+  } catch (error) {
+    await storage.remove(newFile);
+    throw error;
+  }
+
+  await audit(req, AUDIT_ACTIONS.UPDATE, 'institute', institute._id, before, institute.toObject());
+
+  // Remove the previous file only after the new reference has been saved.
+  if (oldFileId) {
+    const oldFile = await File.findOne({
+      tenantId: req.scope.tenantId,
+      instituteId: institute._id,
+      _id: oldFileId,
+    });
+
+    if (oldFile) await storage.remove(oldFile);
+  }
+
+  return institute;
+}
+
+export async function deleteAsset(req, id, asset) {
+  if (!INSTITUTE_ASSETS.has(asset)) {
+    throw ApiError.badRequest('Invalid institute asset');
+  }
+
+  const institute = await findOrganisationInstitute(req, id);
+  const oldFileId = institute[asset];
+
+  if (!oldFileId) {
+    return { id: String(institute._id), asset, deleted: false };
+  }
+
+  const before = institute.toObject();
+
+  institute[asset] = null;
+  institute.updatedBy = req.user.id;
+  await institute.save();
+
+  await audit(req, AUDIT_ACTIONS.UPDATE, 'institute', institute._id, before, institute.toObject());
+
+  const oldFile = await File.findOne({
+    tenantId: req.scope.tenantId,
+    instituteId: institute._id,
+    _id: oldFileId,
+  });
+
+  if (oldFile) await storage.remove(oldFile);
+
+  return { id: String(institute._id), asset, deleted: true };
+}
+
+// ---- Organisation department management -------------------------------------------------
+
+export async function listDepartments(req, instituteId) {
+  const institute = await findOrganisationInstitute(req, instituteId);
+
+  return Department.find({
+    tenantId: req.scope.tenantId,
+    instituteId: institute._id,
+  })
+    .sort({ order: 1, name: 1 })
+    .lean();
+}
+
+export async function createDepartment(req, instituteId, data) {
+  const institute = await findOrganisationInstitute(req, instituteId);
+
+  const [department] = await Department.create([
+    {
+      tenantId: req.scope.tenantId,
+      instituteId: institute._id,
+      name: data.name,
+      order: data.order ?? 0,
+      mandatory: data.mandatory ?? true,
+      createdBy: req.user.id,
+    },
+  ]);
+
+  await audit(req, AUDIT_ACTIONS.CREATE, 'department', department._id, null, department);
+
+  return department;
+}
+
+export async function updateDepartment(req, instituteId, departmentId, changes) {
+  const institute = await findOrganisationInstitute(req, instituteId);
+
+  const department = await Department.findOne({
+    tenantId: req.scope.tenantId,
+    instituteId: institute._id,
+    _id: departmentId,
+  });
+
+  if (!department) throw ApiError.notFound('Department not found');
+
+  const before = department.toObject();
+
+  department.set({
+    ...(changes.name !== undefined ? { name: changes.name } : {}),
+    ...(changes.order !== undefined ? { order: changes.order } : {}),
+    ...(changes.mandatory !== undefined ? { mandatory: changes.mandatory } : {}),
+    updatedBy: req.user.id,
+  });
+
+  await department.save();
+
+  await audit(req, AUDIT_ACTIONS.UPDATE, 'department', department._id, before, department);
+
+  return department;
+}
+
+export async function deleteDepartment(req, instituteId, departmentId) {
+  const institute = await findOrganisationInstitute(req, instituteId);
+
+  const department = await Department.findOne({
+    tenantId: req.scope.tenantId,
+    instituteId: institute._id,
+    _id: departmentId,
+  });
+
+  if (!department) throw ApiError.notFound('Department not found');
+
+  const tenantId = req.scope.tenantId;
+
+  const [clearanceReference, staffReference] = await Promise.all([
+    ClearanceItem.exists({
+      tenantId,
+      instituteId: institute._id,
+      departmentId: department._id,
+    }),
+    User.exists({
+      tenantId,
+      'access.departmentIds': department._id,
+    }),
+  ]);
+
+  if (clearanceReference || staffReference) {
+    throw ApiError.conflict(
+      'Cannot delete this department because clearance records or staff assignments reference it',
+    );
+  }
+
+  const before = department.toObject();
+  await Department.deleteOne({
+    tenantId,
+    instituteId: institute._id,
+    _id: department._id,
+  });
+
+  await audit(req, AUDIT_ACTIONS.DELETE, 'department', department._id, before, null);
 }

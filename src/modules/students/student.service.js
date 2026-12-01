@@ -1,6 +1,7 @@
 import ExcelJS from 'exceljs';
 
 import { University } from '../institutes/university.model.js';
+
 import { ApiError } from '../../utils/ApiError.js';
 import { File } from '../files/file.model.js';
 import * as storage from '../../utils/storage.js';
@@ -8,6 +9,7 @@ import * as storage from '../../utils/storage.js';
 import { Student } from './student.model.js';
 import { Course } from '../courses/course.model.js';
 import { TC } from '../tc/tc.model.js';
+import { COURSE_PATTERNS } from '../../constants/coursePatterns.js';
 
 import { studentImportRowSchema } from './student.validation.js';
 
@@ -68,16 +70,30 @@ export async function list(req) {
   const { skip } = pageOptions(req.query);
 
   const [rows, total] = await Promise.all([
-    Student.find(filter)
-      .select('_id scholarNo enrollmentNo rollNo name fatherName mobile status')
-      .sort(sortOption(sort))
-      .skip(skip)
-      .limit(limit)
-      .lean(),
+    Student.find(filter).sort(sortOption(sort)).skip(skip).limit(limit).lean(),
     Student.countDocuments(filter),
   ]);
 
-  return { rows, meta: { page, limit, total } };
+  // Keep courseId as its existing ObjectId; expose course pattern/duration separately.
+  const courseIds = [...new Set(rows.map((row) => String(row.courseId)))];
+  const courses = courseIds.length
+    ? await Course.find({ ...scoped(req), _id: { $in: courseIds } })
+        .select('pattern duration')
+        .lean()
+    : [];
+  const courseMap = new Map(courses.map((course) => [String(course._id), course]));
+
+  const enrichedRows = rows.map((row) => {
+    const course = courseMap.get(String(row.courseId));
+    return {
+      ...row,
+      semester: row.semester ?? null,
+      coursePattern: course?.pattern ?? null,
+      courseDuration: course?.duration ?? null,
+    };
+  });
+
+  return { rows: enrichedRows, meta: { page, limit, total } };
 }
 
 // Distinct batch values for the Student List filter.
@@ -90,6 +106,7 @@ export async function listBatches(req) {
   };
 
   const batches = await Student.distinct('batch', filter);
+
   return {
     batches: batches
       .filter(Boolean)
@@ -105,9 +122,21 @@ export async function getById(req, id) {
     throw ApiError.notFound('Student not found');
   }
 
-  return student;
-}
+  const course = await Course.findOne({
+    ...scoped(req),
+    _id: student.courseId,
+  })
+    .select('pattern duration')
+    .lean();
 
+  const result = student.toObject ? student.toObject() : student;
+  return {
+    ...result,
+    semester: result.semester ?? null,
+    coursePattern: course?.pattern ?? null,
+    courseDuration: course?.duration ?? null,
+  };
+}
 async function getActiveStudent(req, studentId) {
   const student = await findScopedOr404(req, Student, studentId, ENTITY);
 
@@ -117,7 +146,6 @@ async function getActiveStudent(req, studentId) {
 
   return student;
 }
-
 // Convert Excel cell values into simple values
 function getCellValue(value) {
   if (value === null || value === undefined) return '';
@@ -137,7 +165,6 @@ function getCellValue(value) {
 
   return typeof value === 'string' ? value.trim() : value;
 }
-
 function escapeRegex(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
@@ -282,11 +309,12 @@ export async function importStudents(req) {
     }
 
     try {
+      // Check that the selected course belongs to this institute
       const courseFilter = {
         ...scoped(req),
         shortCode: new RegExp(`^${escapeRegex(studentData.courseShortCode)}$`, 'i'),
       };
-
+      // Use branch to distinguish courses having the same short code
       if (studentData.branch) {
         courseFilter.branch = studentData.branch;
       }
@@ -324,6 +352,7 @@ export async function importStudents(req) {
 
       const course = validCourses[0];
 
+      // Automatically convert short code into MongoDB Course ID
       studentData.courseId = course._id;
       delete studentData.courseShortCode;
 
@@ -412,9 +441,12 @@ export async function importStudents(req) {
   };
 }
 
+// Yahan importStudents() function close ho gaya hai.
+
 /**
  * Verify that the selected course belongs to the selected university.
  */
+
 async function checkCourse(req, courseId) {
   const course = await Course.findOne({
     ...scoped(req),
@@ -454,12 +486,41 @@ async function checkCourse(req, courseId) {
     ]);
   }
 
-  return universityId;
+  return {
+    universityId,
+    course: {
+      pattern: course.pattern,
+      duration: course.duration,
+    },
+  };
+}
+
+function validateSemesterForCourse(course, semester) {
+  if (course.pattern === COURSE_PATTERNS.YEAR) {
+    if (semester !== undefined && semester !== null) {
+      throw ApiError.badRequest('Semester is not applicable to a year-wise course', [
+        { field: 'semester', message: 'Set semester to null for year-wise courses' },
+      ]);
+    }
+    return null;
+  }
+
+  if (semester !== undefined && semester !== null && semester > course.duration) {
+    throw ApiError.badRequest('Please correct the highlighted fields', [
+      {
+        field: 'semester',
+        message: `Semester must be between 1 and ${course.duration} for this course`,
+      },
+    ]);
+  }
+
+  return semester ?? null;
 }
 
 // Create a new student
 export async function create(req, data) {
-  const universityId = await checkCourse(req, data.courseId);
+  const { universityId, course } = await checkCourse(req, data.courseId);
+  const semester = validateSemesterForCourse(course, data.semester);
 
   const existingScholar = await Student.exists({
     ...scoped(req),
@@ -488,6 +549,7 @@ export async function create(req, data) {
 
   const student = await Student.create({
     ...data,
+    semester,
     universityId,
     ...scoped(req),
     createdBy: req.user.id,
@@ -498,15 +560,28 @@ export async function create(req, data) {
 
   return student;
 }
-
-// Update existing student
+// PATCH /api/v1/students/:id
 export async function update(req, studentId, data) {
+  // Verify student exists, belongs to the selected institute and is active.
   const existingStudent = await getActiveStudent(req, studentId);
 
-  const universityId = await checkCourse(req, data.courseId ?? existingStudent.courseId);
+  // Verify the selected course belongs to this institute and validate semester.
+  const { universityId, course } = await checkCourse(
+    req,
+    data.courseId ?? existingStudent.courseId,
+  );
 
   const changes = { ...data };
+  if (course.pattern === COURSE_PATTERNS.YEAR) {
+    changes.semester = validateSemesterForCourse(course, data.semester);
+  } else {
+    const semesterToKeep = Object.prototype.hasOwnProperty.call(changes, 'semester')
+      ? changes.semester
+      : existingStudent.semester;
+    changes.semester = validateSemesterForCourse(course, semesterToKeep);
+  }
 
+  // Empty enrollment number should be stored as null.
   const hasEnrollmentNo = Object.prototype.hasOwnProperty.call(changes, 'enrollmentNo');
 
   if (hasEnrollmentNo) {
@@ -514,6 +589,7 @@ export async function update(req, studentId, data) {
   }
 
   return withTransaction(async (session) => {
+    // Fetch the active student again inside the transaction.
     const student = await Student.findOne({
       ...scoped(req),
       _id: studentId,
@@ -526,6 +602,9 @@ export async function update(req, studentId, data) {
 
     const oldStudent = student.toObject();
 
+    // Check duplicate scholar number.
+    // Deleted records are included because the existing unique index
+    // reserves their scholar numbers.
     const scholarNo = changes.scholarNo ?? student.scholarNo;
 
     const existingScholar = await Student.exists({
@@ -536,10 +615,14 @@ export async function update(req, studentId, data) {
 
     if (existingScholar) {
       throw ApiError.conflict('Scholar number already exists', [
-        { field: 'scholarNo', message: 'Already exists' },
+        {
+          field: 'scholarNo',
+          message: 'Already exists',
+        },
       ]);
     }
 
+    // Check duplicate enrollment number across the university.
     const enrollmentNo = hasEnrollmentNo ? changes.enrollmentNo : student.enrollmentNo;
 
     if (enrollmentNo) {
@@ -552,11 +635,15 @@ export async function update(req, studentId, data) {
 
       if (existingEnrollment) {
         throw ApiError.conflict('Enrollment number already exists', [
-          { field: 'enrollmentNo', message: 'Already exists' },
+          {
+            field: 'enrollmentNo',
+            message: 'Already exists',
+          },
         ]);
       }
     }
 
+    // Update only the fields supplied by the frontend.
     student.set({
       ...changes,
       universityId,
@@ -565,6 +652,7 @@ export async function update(req, studentId, data) {
 
     await student.save({ session });
 
+    // Audit and student update commit together.
     await audit(
       req,
       AUDIT_ACTIONS.UPDATE,
@@ -578,9 +666,10 @@ export async function update(req, studentId, data) {
     return student;
   });
 }
-
+// DELETE /api/v1/students/:id
 // DELETE /api/v1/students/:id
 export async function remove(req, studentId) {
+  // Verify institute scope and active student.
   await getActiveStudent(req, studentId);
 
   return withTransaction(async (session) => {
@@ -594,8 +683,7 @@ export async function remove(req, studentId) {
       throw ApiError.notFound('Student not found');
     }
 
-    // Check all TC applications for this student.
-    // Any status other than rejected blocks deletion.
+    // Block deletion while a TC application is active or has been issued.
     const blockingTC = await TC.exists({
       ...scoped(req),
       studentId: student._id,
@@ -610,13 +698,14 @@ export async function remove(req, studentId) {
 
     const oldStudent = student.toObject();
 
-    // Soft delete only.
+    // Soft delete only. Never permanently delete the document.
     student.deletedAt = new Date();
     student.deletedBy = req.user.id;
     student.updatedBy = req.user.id;
 
     await student.save({ session });
 
+    // Maintain audit history in the same transaction.
     await audit(
       req,
       AUDIT_ACTIONS.DELETE,
@@ -634,10 +723,13 @@ export async function remove(req, studentId) {
     };
   });
 }
-
 // Update existing student's status
 export async function updateStatus(req, studentId, status) {
   const student = await getActiveStudent(req, studentId);
+
+  if (!student) {
+    throw ApiError.notFound('Student not found');
+  }
 
   const oldStudent = student.toObject();
 
@@ -652,13 +744,16 @@ export async function updateStatus(req, studentId, status) {
 }
 
 // Upload or update student's photo
+// PATCH /api/v1/students/:id/photo
 export async function uploadPhoto(req, studentId, uploaded) {
   if (!uploaded) {
     throw ApiError.badRequest('Please upload a student photo');
   }
 
+  // Check student scope and prevent photo updates on deleted students.
   await getActiveStudent(req, studentId);
 
+  // Save new photo first.
   const newFile = await storage.save(req, uploaded);
 
   let oldPhoto = null;
@@ -678,6 +773,7 @@ export async function uploadPhoto(req, studentId, uploaded) {
 
       const oldStudent = student.toObject();
 
+      // Find existing photo inside the same institute.
       if (student.photo) {
         oldPhoto = await File.findOne({
           ...scoped(req),
@@ -685,11 +781,13 @@ export async function uploadPhoto(req, studentId, uploaded) {
         }).session(session);
       }
 
+      // Replace photo reference.
       student.photo = newFile._id;
       student.updatedBy = req.user.id;
 
       await student.save({ session });
 
+      // Audit the photo replacement.
       await audit(
         req,
         AUDIT_ACTIONS.UPDATE,
@@ -703,10 +801,12 @@ export async function uploadPhoto(req, studentId, uploaded) {
       return student;
     });
   } catch (error) {
+    // If replacement fails, clean up the newly uploaded file.
     await storage.remove(newFile).catch(() => {});
     throw error;
   }
 
+  // Delete old photo only after the new reference and audit are committed.
   if (oldPhoto) {
     await storage.remove(oldPhoto);
   }

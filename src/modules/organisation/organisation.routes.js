@@ -4,12 +4,17 @@ import { organisationScope } from '../../middleware/tenantScope.js';
 import { requireSuperAdmin } from '../../middleware/requirePermission.js';
 import { validate } from '../../middleware/validate.js';
 import { idParams } from '../../utils/validators.js';
+import { uploadImage } from '../../middleware/upload.js';
 import {
   combineSchema,
   createInstituteSchema,
   updateInstituteSchema,
   renameUnitSchema,
   instituteIdSchema,
+  assetParamsSchema,
+  departmentParamsSchema,
+  createDepartmentSchema,
+  updateDepartmentSchema,
 } from './organisation.validation.js';
 import * as controller from './organisation.controller.js';
 
@@ -37,6 +42,47 @@ router.patch(
   controller.updateInstitute,
 );
 
+// Institute assets
+router.post(
+  '/institutes/:id/assets/:asset',
+  ...chain,
+  validate({ params: assetParamsSchema }),
+  uploadImage('file'),
+  controller.uploadAsset,
+);
+router.delete(
+  '/institutes/:id/assets/:asset',
+  ...chain,
+  validate({ params: assetParamsSchema }),
+  controller.deleteAsset,
+);
+
+// Institute departments
+router.get(
+  '/institutes/:id/departments',
+  ...chain,
+  validate({ params: idParams }),
+  controller.listDepartments,
+);
+router.post(
+  '/institutes/:id/departments',
+  ...chain,
+  validate({ params: idParams, body: createDepartmentSchema }),
+  controller.createDepartment,
+);
+router.patch(
+  '/institutes/:id/departments/:departmentId',
+  ...chain,
+  validate({ params: departmentParamsSchema, body: updateDepartmentSchema }),
+  controller.updateDepartment,
+);
+router.delete(
+  '/institutes/:id/departments/:departmentId',
+  ...chain,
+  validate({ params: departmentParamsSchema }),
+  controller.deleteDepartment,
+);
+
 // Units: combine separate institutes, rename, add or take out one institute, separate all
 router.post(
   '/units/preview',
@@ -44,6 +90,7 @@ router.post(
   validate({ body: combineSchema }),
   controller.previewCombine,
 );
+router.get('/units/:id', ...chain, validate({ params: idParams }), controller.getUnitById);
 router.post('/units', ...chain, validate({ body: combineSchema }), controller.combine);
 router.patch(
   '/units/:id',
