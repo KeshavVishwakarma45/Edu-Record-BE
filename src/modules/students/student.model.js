@@ -118,6 +118,22 @@ const studentSchema = new mongoose.Schema(
       default: '',
     },
 
+    // Student's originating place/location (free text)
+    track: {
+      type: String,
+      trim: true,
+      default: '',
+      maxlength: 100,
+    },
+
+    // Current semester; null for year-wise courses or legacy records
+    semester: {
+      type: Number,
+      min: 1,
+      max: 12,
+      default: null,
+    },
+
     batch: {
       type: String,
       trim: true,

@@ -18,29 +18,40 @@ function absolutePath(storageKey) {
 
 // Save an uploaded file (from middleware/upload.js, so req.file.buffer) and record it.
 // Returns the File document; store its _id on your record (e.g. student.photo = file._id).
-export async function save(req, uploaded, session) {
-  const { tenantId, instituteId } = req.scope;
-  // Forward slashes on every OS, so a record saved on Windows still works on the Linux server
+export async function save(req, uploaded, session, instituteIdOverride = null) {
+  const { tenantId, instituteId: scopedInstituteId } = req.scope;
+  const instituteId = instituteIdOverride || scopedInstituteId;
+
+  if (!instituteId) {
+    throw new Error('Institute ID is required to save a file');
+  }
+
   const storageKey = `${tenantId}/${instituteId}/${crypto.randomUUID()}`;
 
   await fsp.mkdir(path.dirname(absolutePath(storageKey)), { recursive: true });
   await fsp.writeFile(absolutePath(storageKey), uploaded.buffer);
 
-  const [file] = await File.create(
-    [
-      {
-        tenantId,
-        instituteId,
-        storageKey,
-        originalName: uploaded.originalname || '',
-        mimeType: uploaded.mimetype,
-        size: uploaded.size,
-        createdBy: req.user.id,
-      },
-    ],
-    session ? { session } : undefined,
-  );
-  return file;
+  try {
+    const [file] = await File.create(
+      [
+        {
+          tenantId,
+          instituteId,
+          storageKey,
+          originalName: uploaded.originalname || '',
+          mimeType: uploaded.mimetype,
+          size: uploaded.size,
+          createdBy: req.user.id,
+        },
+      ],
+      session ? { session } : undefined,
+    );
+
+    return file;
+  } catch (error) {
+    await fsp.rm(absolutePath(storageKey), { force: true });
+    throw error;
+  }
 }
 
 // Open a saved file for reading. Look the File up with scoped(req) first.

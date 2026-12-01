@@ -7,6 +7,7 @@ import { audit } from '../../utils/audit.js';
 import { searchFilter, sortOption, pageOptions } from '../../utils/listQuery.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { buildExamTerms } from '../../constants/coursePatterns.js';
+import { Student } from '../students/student.model.js';
 
 // All business rules for courses live here. Every query starts from scoped(req),
 // so a user only ever sees and changes courses of the institute they selected.
@@ -88,7 +89,18 @@ export async function update(req, id, changes) {
 
 export async function remove(req, id) {
   const course = await getById(req, id);
-  // When students exist, block deleting a course that students use (Module A adds this check)
+
+  const studentExists = await Student.exists({
+    ...scoped(req),
+    courseId: course._id,
+  });
+
+  if (studentExists) {
+    throw ApiError.conflict(
+      'Cannot delete this course because students are enrolled in it. Reassign those students first.',
+    );
+  }
+
   await Course.deleteOne({ ...scoped(req), _id: course._id });
   await audit(req, AUDIT_ACTIONS.DELETE, ENTITY, course._id, course, null);
 }

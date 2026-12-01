@@ -72,6 +72,8 @@ export const createStudentSchema = Joi.object({
   admissionDate: Joi.date().iso().required(),
   courseId: objectId().required(),
   branch: Joi.string().trim().max(100).allow('').default(''),
+  track: Joi.string().trim().max(100).allow('').default(''),
+  semester: Joi.number().integer().min(1).max(12).allow(null).default(null),
   batch: Joi.string().trim().max(30).allow('').default(''),
   previousSchool: Joi.string().trim().max(150).allow('').default(''),
   photo: objectId().allow(null).default(null),
@@ -116,6 +118,10 @@ export const updateStudentSchema = Joi.object({
   courseId: objectId(),
 
   branch: Joi.string().trim().max(100).allow(''),
+
+  track: Joi.string().trim().max(100).allow(''),
+
+  semester: Joi.number().integer().min(1).max(12).allow(null),
 
   batch: Joi.string().trim().max(30).allow(''),
 

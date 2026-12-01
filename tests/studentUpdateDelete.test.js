@@ -3,6 +3,7 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 
 import { Student } from '../src/modules/students/student.model.js';
+import { Course } from '../src/modules/courses/course.model.js';
 import { File } from '../src/modules/files/file.model.js';
 import { AuditLog } from '../src/modules/audit/auditLog.model.js';
 
@@ -248,4 +249,32 @@ test('PATCH replaces student photo and removes old photo', async () => {
 
   // Cleanup new photo created by test
   await storage.remove(newPhoto);
+});
+
+// Course deletion must be blocked while students reference that course.
+test('DELETE prevents deleting a course that is used by a student', async () => {
+  const course = world.courses.SSISM;
+
+  await createStudent();
+
+  const response = await request(app).delete(`/api/v1/courses/${course._id}`).set(headers);
+
+  expect(response.status).toBe(409);
+
+  const savedCourse = await Course.findOne({
+    tenantId: world.tenantId,
+    instituteId: world.institutes.ssism._id,
+    _id: course._id,
+  });
+
+  expect(savedCourse).not.toBeNull();
+
+  const deleteAudit = await AuditLog.findOne({
+    tenantId: world.tenantId,
+    entity: 'course',
+    entityId: course._id,
+    action: AUDIT_ACTIONS.DELETE,
+  });
+
+  expect(deleteAudit).toBeNull();
 });

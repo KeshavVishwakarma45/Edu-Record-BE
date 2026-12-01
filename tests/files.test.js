@@ -49,3 +49,17 @@ test('another institute gets 404, even with a valid id', async () => {
 
   expect(res.status).toBe(404);
 });
+
+test('the Super Admin can preview a file from All Institutes mode', async () => {
+  const token = await loginAs(app, world.users.superAdmin);
+  const res = await request(app)
+    .get(`/api/v1/files/${ssecFile._id}`)
+    .set({
+      Authorization: `Bearer ${token}`,
+      'X-Institute-Id': 'all',
+    });
+
+  expect(res.status).toBe(200);
+  expect(res.headers['content-type']).toBe('image/png');
+  expect(Buffer.compare(res.body, PNG)).toBe(0);
+});

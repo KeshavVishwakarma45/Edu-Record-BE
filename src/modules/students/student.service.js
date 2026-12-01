@@ -8,6 +8,7 @@ import * as storage from '../../utils/storage.js';
 
 import { Student } from './student.model.js';
 import { Course } from '../courses/course.model.js';
+import { COURSE_PATTERNS } from '../../constants/coursePatterns.js';
 
 import { studentImportRowSchema } from './student.validation.js';
 
@@ -72,7 +73,26 @@ export async function list(req) {
     Student.countDocuments(filter),
   ]);
 
-  return { rows, meta: { page, limit, total } };
+  // Keep courseId as its existing ObjectId; expose course pattern/duration separately.
+  const courseIds = [...new Set(rows.map((row) => String(row.courseId)))];
+  const courses = courseIds.length
+    ? await Course.find({ ...scoped(req), _id: { $in: courseIds } })
+        .select('pattern duration')
+        .lean()
+    : [];
+  const courseMap = new Map(courses.map((course) => [String(course._id), course]));
+
+  const enrichedRows = rows.map((row) => {
+    const course = courseMap.get(String(row.courseId));
+    return {
+      ...row,
+      semester: row.semester ?? null,
+      coursePattern: course?.pattern ?? null,
+      courseDuration: course?.duration ?? null,
+    };
+  });
+
+  return { rows: enrichedRows, meta: { page, limit, total } };
 }
 
 // Get Single Student
@@ -83,7 +103,20 @@ export async function getById(req, id) {
     throw ApiError.notFound('Student not found');
   }
 
-  return student;
+  const course = await Course.findOne({
+    ...scoped(req),
+    _id: student.courseId,
+  })
+    .select('pattern duration')
+    .lean();
+
+  const result = student.toObject ? student.toObject() : student;
+  return {
+    ...result,
+    semester: result.semester ?? null,
+    coursePattern: course?.pattern ?? null,
+    courseDuration: course?.duration ?? null,
+  };
 }
 async function getActiveStudent(req, studentId) {
   const student = await findScopedOr404(req, Student, studentId, ENTITY);
@@ -434,12 +467,41 @@ async function checkCourse(req, courseId) {
     ]);
   }
 
-  return universityId;
+  return {
+    universityId,
+    course: {
+      pattern: course.pattern,
+      duration: course.duration,
+    },
+  };
+}
+
+function validateSemesterForCourse(course, semester) {
+  if (course.pattern === COURSE_PATTERNS.YEAR) {
+    if (semester !== undefined && semester !== null) {
+      throw ApiError.badRequest('Semester is not applicable to a year-wise course', [
+        { field: 'semester', message: 'Set semester to null for year-wise courses' },
+      ]);
+    }
+    return null;
+  }
+
+  if (semester !== undefined && semester !== null && semester > course.duration) {
+    throw ApiError.badRequest('Please correct the highlighted fields', [
+      {
+        field: 'semester',
+        message: `Semester must be between 1 and ${course.duration} for this course`,
+      },
+    ]);
+  }
+
+  return semester ?? null;
 }
 
 // Create a new student
 export async function create(req, data) {
-  const universityId = await checkCourse(req, data.courseId);
+  const { universityId, course } = await checkCourse(req, data.courseId);
+  const semester = validateSemesterForCourse(course, data.semester);
 
   const existingScholar = await Student.exists({
     ...scoped(req),
@@ -468,6 +530,7 @@ export async function create(req, data) {
 
   const student = await Student.create({
     ...data,
+    semester,
     universityId,
     ...scoped(req),
     createdBy: req.user.id,
@@ -483,10 +546,21 @@ export async function update(req, studentId, data) {
   // Verify student exists, belongs to the selected institute and is active.
   const existingStudent = await getActiveStudent(req, studentId);
 
-  // Verify the selected course belongs to this institute.
-  const universityId = await checkCourse(req, data.courseId ?? existingStudent.courseId);
+  // Verify the selected course belongs to this institute and validate semester.
+  const { universityId, course } = await checkCourse(
+    req,
+    data.courseId ?? existingStudent.courseId,
+  );
 
   const changes = { ...data };
+  if (course.pattern === COURSE_PATTERNS.YEAR) {
+    changes.semester = validateSemesterForCourse(course, data.semester);
+  } else {
+    const semesterToKeep = Object.prototype.hasOwnProperty.call(changes, 'semester')
+      ? changes.semester
+      : existingStudent.semester;
+    changes.semester = validateSemesterForCourse(course, semesterToKeep);
+  }
 
   // Empty enrollment number should be stored as null.
   const hasEnrollmentNo = Object.prototype.hasOwnProperty.call(changes, 'enrollmentNo');
