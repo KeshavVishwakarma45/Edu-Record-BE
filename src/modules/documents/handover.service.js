@@ -1,5 +1,6 @@
 import { Student } from '../students/student.model.js';
 import { InwardDocument } from '../inward/inward.model.js';
+import { Document } from './document.model.js';
 
 import { ApiError } from '../../utils/ApiError.js';
 import { scoped } from '../../utils/scoped.js';
@@ -353,7 +354,7 @@ export async function listHandoverHistory(req) {
   const staffIds = [...new Set(handovers.map((item) => String(item.issuedBy)))];
 
   // Fetch related information
-  const [students, documents, staff] = await Promise.all([
+  const [students, documents, legacyDocuments, staff] = await Promise.all([
     Student.find({
       ...scoped(req),
       _id: { $in: studentIds },
@@ -371,6 +372,14 @@ export async function listHandoverHistory(req) {
         match: { tenantId: req.scope.tenantId },
       })
       .select('documentType batchId')
+      .lean(),
+
+    // Old handover rows may still reference the retired Document collection.
+    Document.find({
+      ...scoped(req),
+      _id: { $in: documentIds },
+    })
+      .select('documentName')
       .lean(),
 
     User.find({
@@ -398,7 +407,10 @@ export async function listHandoverHistory(req) {
 
   const studentMap = new Map(students.map((item) => [String(item._id), item]));
 
-  const documentMap = new Map(documents.map((item) => [String(item._id), item]));
+  const documentMap = new Map([
+    ...legacyDocuments.map((item) => [String(item._id), { documentName: item.documentName }]),
+    ...documents.map((item) => [String(item._id), { documentName: formatDocumentName(item) }]),
+  ]);
 
   const staffMap = new Map(staff.map((item) => [String(item._id), item]));
 
@@ -418,7 +430,7 @@ export async function listHandoverHistory(req) {
 
       documents: handover.documentIds.map((id) => ({
         documentId: String(id),
-        documentName: formatDocumentName(documentMap.get(String(id))),
+        documentName: documentMap.get(String(id))?.documentName ?? null,
       })),
 
       receiverName: handover.receiverName,

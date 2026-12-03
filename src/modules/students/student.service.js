@@ -21,7 +21,7 @@ import { Handover } from '../documents/handover.model.js';
 import { COURSE_PATTERNS } from '../../constants/coursePatterns.js';
 import { CATEGORIES } from '../../constants/categories.js';
 import { GENDERS } from '../../constants/genders.js';
-import { STUDENT_STATUSES } from '../../constants/statuses.js';
+import { STUDENT_STATUSES, STUDENT_MANUAL_STATUS_LIST } from '../../constants/statuses.js';
 
 import { studentImportRowSchema } from './student.validation.js';
 
@@ -905,6 +905,9 @@ export async function remove(req, studentId) {
 
 // Update existing student's status
 export async function updateStatus(req, studentId, status) {
+  if (!STUDENT_MANUAL_STATUS_LIST.includes(status)) {
+    throw ApiError.badRequest('Invalid student status');
+  }
   // Audited scoped lookup so cross-institute probes log ACCESS_DENIED_RECORD.
   await getActiveStudent(req, studentId);
 

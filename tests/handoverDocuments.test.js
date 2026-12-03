@@ -35,23 +35,27 @@ beforeAll(async () => {
     admissionDate: '2024-07-15',
   });
 
-  const batch = await InwardBatch.create({
-    tenantId: world.tenantId,
-    instituteId: world.institutes.ssism._id,
-    universityId: world.affiliations.SSISM.universityId,
-    courseId: world.courses.SSISM._id,
-    examTerm: 'Sem 1',
-    examSession: { month: 5, year: 2020 },
-    documentType: 'Marksheet',
-    receivedDate: new Date('2020-05-15T00:00:00.000Z'),
-    receivedBy: world.users.ssismAdmin._id,
-  });
+  const batches = await Promise.all(
+    ['Marksheet', 'Provisional', 'Degree'].map((documentType) =>
+      InwardBatch.create({
+        tenantId: world.tenantId,
+        instituteId: world.institutes.ssism._id,
+        universityId: world.affiliations.SSISM.universityId,
+        courseId: world.courses.SSISM._id,
+        examTerm: 'Annual',
+        examSession: { month: 5, year: 2026 },
+        documentType,
+        receivedDate: new Date('2026-05-01'),
+        receivedBy: world.users.ssismAdmin._id,
+      }),
+    ),
+  );
 
   documents = await InwardDocument.create([
     {
       tenantId: world.tenantId,
       instituteId: world.institutes.ssism._id,
-      batchId: batch._id,
+      batchId: batches[0]._id,
       studentId: student._id,
       documentType: 'Marksheet',
       status: DOCUMENT_STATUSES.IN_CUSTODY,
@@ -60,7 +64,7 @@ beforeAll(async () => {
     {
       tenantId: world.tenantId,
       instituteId: world.institutes.ssism._id,
-      batchId: batch._id,
+      batchId: batches[1]._id,
       studentId: student._id,
       documentType: 'Provisional',
       status: DOCUMENT_STATUSES.EXPECTED,
@@ -68,7 +72,7 @@ beforeAll(async () => {
     {
       tenantId: world.tenantId,
       instituteId: world.institutes.ssism._id,
-      batchId: batch._id,
+      batchId: batches[2]._id,
       studentId: student._id,
       documentType: 'Degree',
       status: DOCUMENT_STATUSES.ISSUED,

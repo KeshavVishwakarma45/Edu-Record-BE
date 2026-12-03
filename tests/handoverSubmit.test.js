@@ -21,9 +21,10 @@ const app = createApp();
 
 let world;
 let student;
-let batch;
 let headers;
-const createdFiles = [];
+let photoFile;
+let receiptFile;
+const uploadedProofFiles = [];
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
@@ -33,69 +34,47 @@ const scope = () => ({
   instituteId: world.institutes.ssism._id,
 });
 
-async function createDocuments(statuses) {
-  return InwardDocument.create(
-    statuses.map((status) => ({
-      ...scope(),
-      batchId: batch._id,
-      studentId: student._id,
-      documentType: 'Marksheet',
-      status,
-    })),
+async function createDocuments(statuses, prefix) {
+  return Promise.all(
+    statuses.map(async (status, index) => {
+      const documentType = index === 0 ? 'Marksheet' : 'Provisional';
+      const batch = await InwardBatch.create({
+        ...scope(),
+        universityId: world.affiliations.SSISM.universityId,
+        courseId: world.courses.SSISM._id,
+        examTerm: 'Annual',
+        examSession: { month: 5, year: 2026 },
+        documentType,
+        receivedDate: new Date('2026-05-01'),
+        receivedBy: world.users.ssismAdmin._id,
+      });
+
+      return InwardDocument.create({
+        ...scope(),
+        batchId: batch._id,
+        studentId: student._id,
+        documentType,
+        documentSerialNo: `${prefix}-${index + 1}`,
+        status,
+      });
+    }),
   );
 }
 
-async function createProofFiles() {
-  const fakeReq = {
-    scope: scope(),
-    user: { id: world.users.ssismAdmin._id },
-  };
-  const photo = await save(
-    fakeReq,
-    {
-      buffer: PNG,
-      mimetype: 'image/png',
-      size: PNG.length,
-      originalname: 'receiver.png',
-    },
-    undefined,
-    null,
-    { purpose: 'handover_photo', studentId: student._id },
-  );
-  const receipt = await save(
-    fakeReq,
-    {
-      buffer: PDF,
-      mimetype: 'application/pdf',
-      size: PDF.length,
-      originalname: 'signed-receipt.pdf',
-    },
-    undefined,
-    null,
-    { purpose: 'handover_signature', studentId: student._id },
-  );
-  createdFiles.push(photo, receipt);
-  return { photo, receipt };
-}
-
-function handoverPayload(documentIds, photo, receipt) {
+function handoverPayload(documentIds) {
   return {
     studentId: String(student._id),
     documentIds: documentIds.map((document) => String(document._id)),
     receiverType: 'SELF',
     receiverName: 'Test Student',
     receiverMobile: '9876543210',
-    receiverPhotoId: String(photo._id),
-    signedReceiptId: String(receipt._id),
+    receiverPhotoId: String(photoFile._id),
+    signedReceiptId: String(receiptFile._id),
   };
 }
 
-async function submit(documentIds, files) {
-  const { photo, receipt } = files ?? (await createProofFiles());
-  return request(app)
-    .post('/api/v1/handover')
-    .set(headers)
-    .send(handoverPayload(documentIds, photo, receipt));
+async function submit(documentIds) {
+  return request(app).post('/api/v1/handover').set(headers).send(handoverPayload(documentIds));
 }
 
 beforeAll(async () => {
@@ -116,24 +95,44 @@ beforeAll(async () => {
   });
 
   headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
+});
 
-  batch = await InwardBatch.create({
-    ...scope(),
-    universityId: world.affiliations.SSISM.universityId,
-    courseId: world.courses.SSISM._id,
-    examTerm: 'Sem 1',
-    examSession: { month: 5, year: 2026 },
-    documentType: 'Marksheet',
-    receivedDate: new Date(),
-    receivedBy: world.users.ssismAdmin._id,
-  });
+beforeEach(async () => {
+  const fakeReq = {
+    scope: scope(),
+    user: { id: world.users.ssismAdmin._id },
+  };
+
+  photoFile = await save(
+    fakeReq,
+    {
+      buffer: PNG,
+      mimetype: 'image/png',
+      size: PNG.length,
+      originalname: 'receiver.png',
+    },
+    undefined,
+    null,
+    { purpose: 'handover_photo', studentId: student._id },
+  );
+
+  receiptFile = await save(
+    fakeReq,
+    {
+      buffer: PDF,
+      mimetype: 'application/pdf',
+      size: PDF.length,
+      originalname: 'signed-receipt.pdf',
+    },
+    undefined,
+    null,
+    { purpose: 'handover_signature', studentId: student._id },
+  );
+  uploadedProofFiles.push(photoFile, receiptFile);
 });
 
 afterAll(async () => {
-  for (const file of createdFiles) {
-    await remove(file).catch(() => {});
-  }
-
+  for (const file of uploadedProofFiles) await remove(file);
   await stopDb();
 });
 
@@ -237,8 +236,12 @@ test('rejects a handover containing a document that is not in custody', async ()
     _id: { $in: documents.map((document) => document._id) },
   }).lean();
 
-  expect(unchangedDocuments[0].status).toBe(DOCUMENT_STATUSES.IN_CUSTODY);
-  expect(unchangedDocuments[1].status).toBe(DOCUMENT_STATUSES.EXPECTED);
+  const documentsById = new Map(
+    unchangedDocuments.map((document) => [String(document._id), document]),
+  );
+
+  expect(documentsById.get(String(documents[0]._id)).status).toBe(DOCUMENT_STATUSES.IN_CUSTODY);
+  expect(documentsById.get(String(documents[1]._id)).status).toBe(DOCUMENT_STATUSES.EXPECTED);
 });
 
 test('rolls back handover and document updates if audit creation fails', async () => {

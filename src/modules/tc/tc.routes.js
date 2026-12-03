@@ -5,6 +5,7 @@ import { tenantScope } from '../../middleware/tenantScope.js';
 import { requirePermission } from '../../middleware/requirePermission.js';
 import { validate } from '../../middleware/validate.js';
 import { uploadImages } from '../../middleware/upload.js';
+import { tcPdfLimiter } from '../../middleware/rateLimit.js';
 
 import { PERMISSIONS } from '../../constants/permissions.js';
 
@@ -16,17 +17,29 @@ import {
   rejectTcSchema,
   issueTcSchema,
   submitTcSchema,
+  createTcSeriesSchema,
+  cancelTcSchema,
 } from './tc.validation.js';
 import * as controller from './tc.controller.js';
 
 const router = Router();
+
+// TC series are configured from the physical register's next available number.
+router.post(
+  '/series',
+  auth,
+  tenantScope,
+  requirePermission(PERMISSIONS.SETUP_MANAGE),
+  validate({ body: createTcSeriesSchema }),
+  controller.createSeries,
+);
 
 // Draft creation, listing and retrieval.
 router.post(
   '/',
   auth,
   tenantScope,
-  requirePermission(PERMISSIONS.TC_DRAFT),
+  requirePermission(PERMISSIONS.TC_APPLY),
   validate({ body: createTcSchema }),
   controller.createTC,
 );
@@ -63,7 +76,7 @@ router.post(
   '/:id/submit',
   auth,
   tenantScope,
-  requirePermission(PERMISSIONS.TC_DRAFT),
+  requirePermission(PERMISSIONS.TC_APPLY),
   validate({ params: tcIdParams, body: submitTcSchema }),
   controller.submit,
 );
@@ -90,7 +103,8 @@ router.get(
   '/:id/pdf',
   auth,
   tenantScope,
-  requirePermission(PERMISSIONS.TC_ISSUE),
+  requirePermission(PERMISSIONS.TC_READ),
+  tcPdfLimiter,
   validate({ params: tcIdParams }),
   controller.pdf,
 );
@@ -103,6 +117,15 @@ router.post(
   uploadImages(),
   validate({ params: tcIdParams, body: issueTcSchema }),
   controller.issue,
+);
+
+router.post(
+  '/:id/cancel',
+  auth,
+  tenantScope,
+  requirePermission(PERMISSIONS.TC_APPROVE),
+  validate({ params: tcIdParams, body: cancelTcSchema }),
+  controller.cancel,
 );
 
 router.get(

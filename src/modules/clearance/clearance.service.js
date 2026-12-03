@@ -6,9 +6,12 @@ import { ClearanceItem } from './clearanceItem.model.js';
 import { AuditLog } from '../audit/auditLog.model.js';
 import { TC } from '../tc/tc.model.js';
 
-import { CLEARANCE_STATUSES } from '../../constants/clearanceStatuses.js';
+import {
+  CLEARANCE_STATUSES,
+  CLEARANCE_DISPLAY_STATUSES,
+} from '../../constants/clearanceStatuses.js';
 import { STUDENT_STATUSES } from '../../constants/statuses.js';
-import { TC_STATUSES } from '../../constants/tcStatuses.js';
+import { TC_STATUSES, ACTIVE_TC_STATUSES } from '../../constants/tcStatuses.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { PERMISSIONS } from '../../constants/permissions.js';
 
@@ -19,6 +22,38 @@ import { withTransaction } from '../../utils/transaction.js';
 import { audit } from '../../utils/audit.js';
 import { searchFilter, sortOption, pageOptions } from '../../utils/listQuery.js';
 const ENTITY = 'clearance_application';
+
+async function lockTcForClearanceEdit(req, applicationId, session) {
+  const scope = scoped(req);
+  const approvedTc = await TC.exists({
+    ...scope,
+    clearanceApplicationId: applicationId,
+    status: { $in: [TC_STATUSES.APPROVED, TC_STATUSES.ISSUED] },
+  }).session(session);
+
+  if (approvedTc) {
+    throw ApiError.conflict('Clearance cannot be changed after its TC has been approved');
+  }
+
+  const activeTc = await TC.findOne({
+    ...scope,
+    clearanceApplicationId: applicationId,
+    status: { $in: ACTIVE_TC_STATUSES },
+  })
+    .select('_id status')
+    .session(session);
+
+  if (activeTc) {
+    const locked = await TC.findOneAndUpdate(
+      { ...scope, _id: activeTc._id, status: activeTc.status },
+      { $inc: { clearanceRevision: 1 } },
+      { session, returnDocument: 'after' },
+    );
+    if (!locked) {
+      throw ApiError.conflict('TC workflow changed while clearance was being updated');
+    }
+  }
+}
 
 // CLR-01 and CLR-02: Create TC application and department-wise clearance items.
 export async function createApplication(req, data) {
@@ -958,20 +993,6 @@ function calculateOverallStatus(items) {
   return CLEARANCE_STATUSES.CLEAR;
 }
 
-async function ensureApplicationNotLockedByTc(req, applicationId) {
-  const locked = await TC.exists({
-    ...scoped(req),
-    clearanceApplicationId: applicationId,
-    status: { $in: [TC_STATUSES.APPROVED, TC_STATUSES.ISSUED] },
-  });
-
-  if (locked) {
-    throw ApiError.conflict(
-      'Clearance cannot be modified after the linked Transfer Certificate is approved or issued',
-    );
-  }
-}
-
 // CLR-03: Department In-charge updates assigned clearance.
 // Accounts/Admin updates Accounts Department clearance only.
 export async function updateClearanceItem(req, itemId, changes) {
@@ -979,18 +1000,15 @@ export async function updateClearanceItem(req, itemId, changes) {
 
   const scope = scoped(req);
   const assignedIds = req.scope.departmentIds ?? [];
-
   let departmentFilter;
   let notFoundMessage;
 
-  // Department In-charge workflow.
   if (assignedIds.length > 0) {
     if (changes.amountDue !== undefined) {
       throw ApiError.forbidden('Only Accounts can update dues');
     }
 
     const departmentIds = getAssignedDepartmentIds(req);
-
     const assignedDepartment = await Department.findOne({
       ...scope,
       _id: departmentIds[0],
@@ -1001,8 +1019,6 @@ export async function updateClearanceItem(req, itemId, changes) {
     if (!assignedDepartment) {
       throw ApiError.forbidden('Your assigned department is not available');
     }
-
-    // Accounts Department must be handled by Accounts only.
     if (isAccountsDepartmentName(assignedDepartment.name)) {
       throw ApiError.forbidden('Accounts Department clearance can only be processed by Accounts');
     }
@@ -1010,78 +1026,62 @@ export async function updateClearanceItem(req, itemId, changes) {
     departmentFilter = { $in: departmentIds };
     notFoundMessage = 'Clearance item not found in your assigned department';
   } else {
-    // Accounts/Admin workflow.
     const accountsDepartment = await ensureAccountsAccess(req);
-
     departmentFilter = accountsDepartment._id;
     notFoundMessage = 'Accounts clearance item not found in this institute';
   }
 
-  // Institute-scoped lookup prevents cross-institute updates.
-  const item = await ClearanceItem.findOne({
-    ...scope,
-    _id: itemId,
-    departmentId: departmentFilter,
-  });
+  return withTransaction(async (session) => {
+    const item = await ClearanceItem.findOne({
+      ...scope,
+      _id: itemId,
+      departmentId: departmentFilter,
+    }).session(session);
 
-  if (!item) {
-    // Audit cross-institute probes as ACCESS_DENIED_RECORD before returning 404.
-    await findScopedOr404(req, ClearanceItem, itemId, 'clearance_item');
-    throw ApiError.notFound(notFoundMessage);
-  }
+    if (!item) {
+      await findScopedOr404(req, ClearanceItem, itemId, 'clearance_item');
+      throw ApiError.notFound(notFoundMessage);
+    }
 
-  await ensureApplicationNotLockedByTc(req, item.applicationId);
+    await lockTcForClearanceEdit(req, item.applicationId, session);
 
-  const before = item.toObject();
+    const before = item.toObject();
+    const nextAmountDue = changes.amountDue !== undefined ? changes.amountDue : item.amountDue;
+    const nextStatus = changes.status ?? item.status;
+    const nextRemark = changes.remark !== undefined ? changes.remark : item.remark;
 
-  const nextAmountDue = changes.amountDue !== undefined ? changes.amountDue : item.amountDue;
-  const nextStatus = changes.status ?? item.status;
-  const nextRemark = changes.remark !== undefined ? changes.remark : item.remark;
+    if (changes.status === CLEARANCE_STATUSES.CLEAR && nextAmountDue > 0) {
+      throw ApiError.badRequest('Cannot mark clearance CLEAR while amountDue is greater than 0');
+    }
+    if (nextStatus === CLEARANCE_STATUSES.NOT_CLEAR && !nextRemark?.trim()) {
+      throw ApiError.badRequest('A reason is required when clearance is marked NOT_CLEAR');
+    }
 
-  if (changes.status === CLEARANCE_STATUSES.CLEAR && nextAmountDue > 0) {
-    throw ApiError.badRequest('Cannot mark clearance CLEAR while amountDue is greater than 0');
-  }
-
-  if (nextStatus === CLEARANCE_STATUSES.NOT_CLEAR && !nextRemark?.trim()) {
-    throw ApiError.badRequest('A reason is required when clearance is marked NOT_CLEAR');
-  }
-
-  if (changes.status !== undefined) {
-    item.status = changes.status;
-  }
-
-  if (changes.remark !== undefined) {
-    item.remark = changes.remark;
-  }
-
-  if (changes.amountDue !== undefined) {
-    item.amountDue = changes.amountDue;
-    if (changes.amountDue > 0 && item.status === CLEARANCE_STATUSES.CLEAR) {
-      item.status = CLEARANCE_STATUSES.NOT_CLEAR;
-      if (!item.remark?.trim()) {
-        item.remark = 'Outstanding dues pending';
+    if (changes.status !== undefined) item.status = changes.status;
+    if (changes.remark !== undefined) item.remark = changes.remark;
+    if (changes.amountDue !== undefined) {
+      item.amountDue = changes.amountDue;
+      if (changes.amountDue > 0 && item.status === CLEARANCE_STATUSES.CLEAR) {
+        item.status = CLEARANCE_STATUSES.NOT_CLEAR;
+        if (!item.remark?.trim()) item.remark = 'Outstanding dues pending';
+        item.statusUpdatedBy = req.user.id;
+        item.statusUpdatedAt = new Date();
       }
+    }
+
+    if (changes.status !== undefined || changes.remark !== undefined) {
       item.statusUpdatedBy = req.user.id;
       item.statusUpdatedAt = new Date();
     }
-  }
 
-  if (changes.status !== undefined || changes.remark !== undefined) {
-    item.statusUpdatedBy = req.user.id;
-    item.statusUpdatedAt = new Date();
-  }
-
-  item.updatedBy = req.user.id;
-
-  await item.save();
-
-  // Record status, amount and remark changes in audit history.
-  await audit(req, AUDIT_ACTIONS.UPDATE, 'clearance_item', item._id, before, item);
-
-  return item;
+    item.updatedBy = req.user.id;
+    await item.save({ session });
+    await audit(req, AUDIT_ACTIONS.UPDATE, 'clearance_item', item._id, before, item, session);
+    return item;
+  });
 }
 
-// CLR-04: Get one student's clearance profile and all applications.
+// CLR-05: Count outstanding dues in Accounts Department only.
 export async function getStudentClearance(req, studentId) {
   ensureNotDepartmentQueueOnly(req);
   const scope = scoped(req);
@@ -1151,7 +1151,6 @@ export async function getStudentClearance(req, studentId) {
   return { student, applications: result };
 }
 
-// CLR-05: Accounts can view outstanding dues from Accounts Department only.
 export async function listPendingDues(req) {
   const accountsDepartment = await ensureAccountsAccess(req);
 
@@ -1206,7 +1205,6 @@ export async function listPendingDues(req) {
   return { rows, meta: { page, limit, total } };
 }
 
-// CLR-05: Count outstanding dues in Accounts Department only.
 export async function getAccountsPendingCount(req) {
   const accountsDepartment = await ensureAccountsAccess(req);
 
@@ -1231,49 +1229,43 @@ function ensureSuperAdminReadOnly(req) {
 export async function updateClearanceDues(req, itemId, changes) {
   ensureSuperAdminReadOnly(req);
   const accountsDepartment = await ensureAccountsAccess(req);
-
   const scope = scoped(req);
 
-  const item = await ClearanceItem.findOne({
-    ...scope,
-    _id: itemId,
-    departmentId: accountsDepartment._id,
-  });
+  return withTransaction(async (session) => {
+    const item = await ClearanceItem.findOne({
+      ...scope,
+      _id: itemId,
+      departmentId: accountsDepartment._id,
+    }).session(session);
 
-  if (!item) {
-    await findScopedOr404(req, ClearanceItem, itemId, 'clearance_item');
-    throw ApiError.notFound('Accounts clearance item not found in this institute');
-  }
-
-  await ensureApplicationNotLockedByTc(req, item.applicationId);
-
-  const before = item.toObject();
-
-  item.amountDue = changes.amountDue;
-
-  if (changes.amountDue > 0 && item.status === CLEARANCE_STATUSES.CLEAR) {
-    item.status = CLEARANCE_STATUSES.NOT_CLEAR;
-    if (!item.remark?.trim() && !changes.remark?.trim()) {
-      item.remark = 'Outstanding dues pending';
+    if (!item) {
+      await findScopedOr404(req, ClearanceItem, itemId, 'clearance_item');
+      throw ApiError.notFound('Accounts clearance item not found in this institute');
     }
-    item.statusUpdatedBy = req.user.id;
-    item.statusUpdatedAt = new Date();
-  }
 
-  if (changes.remark !== undefined) {
-    item.remark = changes.remark;
-  }
+    await lockTcForClearanceEdit(req, item.applicationId, session);
 
-  item.updatedBy = req.user.id;
+    const before = item.toObject();
+    item.amountDue = changes.amountDue;
 
-  await item.save();
+    if (changes.amountDue > 0 && item.status === CLEARANCE_STATUSES.CLEAR) {
+      item.status = CLEARANCE_STATUSES.NOT_CLEAR;
+      if (!item.remark?.trim() && !changes.remark?.trim()) {
+        item.remark = 'Outstanding dues pending';
+      }
+      item.statusUpdatedBy = req.user.id;
+      item.statusUpdatedAt = new Date();
+    }
 
-  await audit(req, AUDIT_ACTIONS.UPDATE, 'clearance_item', item._id, before, item);
+    if (changes.remark !== undefined) item.remark = changes.remark;
+    item.updatedBy = req.user.id;
 
-  return item;
+    await item.save({ session });
+    await audit(req, AUDIT_ACTIONS.UPDATE, 'clearance_item', item._id, before, item, session);
+    return item;
+  });
 }
 
-// CLR-4: Authorized write workflow to add missing mandatory department items to an open application.
 export async function syncApplicationDepartments(req, clearanceApplicationId) {
   ensureSuperAdminReadOnly(req);
 
@@ -1291,7 +1283,7 @@ export async function syncApplicationDepartments(req, clearanceApplicationId) {
       throw ApiError.notFound('Clearance application not found');
     }
 
-    await ensureApplicationNotLockedByTc(req, application._id);
+    await lockTcForClearanceEdit(req, application._id, session);
 
     const mandatoryDepartments = await Department.find({
       ...scope,
@@ -1406,7 +1398,7 @@ export async function validateMandatoryClearances(req, studentId, applicationId,
     return {
       departmentId: department._id,
       departmentName: department.name,
-      status: item?.status ?? 'MISSING',
+      status: item?.status ?? CLEARANCE_DISPLAY_STATUSES.MISSING,
       remark: item?.remark ?? '',
       amountDue: item?.amountDue ?? 0,
       isClear: item?.status === CLEARANCE_STATUSES.CLEAR && (item?.amountDue ?? 0) === 0,

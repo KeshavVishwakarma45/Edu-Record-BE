@@ -26,7 +26,6 @@
 
 import { TcSeries } from '../modules/tc/tcSeries.model.js';
 import { ApiError } from './ApiError.js';
-import { ERROR_CODES } from './errorCodes.js';
 import { scoped } from './scoped.js';
 
 // Allocates the next TC number from an already configured series.
@@ -81,11 +80,7 @@ export async function nextNumber(req, { kind, courseShortCode = null, year = nul
 
   // Never create a missing series automatically.
   if (!series) {
-    throw new ApiError(
-      500,
-      ERROR_CODES.INTERNAL_ERROR,
-      `TC ${kind} number series is not configured`,
-    );
+    throw ApiError.conflict(`TC ${kind} number series is not configured`);
   }
 
   return series.nextNumber;
