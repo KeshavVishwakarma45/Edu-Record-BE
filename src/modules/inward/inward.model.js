@@ -2,23 +2,9 @@ import mongoose from 'mongoose';
 import { tenantGuard } from '../../utils/tenantGuard.js';
 import { actorFields } from '../../utils/actorFields.js';
 import { DOCUMENT_STATUSES, DOCUMENT_STATUS_LIST } from '../../constants/statuses.js';
+import { INWARD_DOCUMENT_TYPES, MISSING_REASONS } from '../../constants/inward.js';
 
-export const INWARD_DOCUMENT_TYPES = Object.freeze([
-  'Marksheet',
-  'Provisional',
-  'Degree',
-  'Migration',
-]);
-
-export const MISSING_REASONS = Object.freeze([
-  'RESULT_WITHHELD',
-  'UNIVERSITY_FEES_DUE',
-  'ENROLLMENT_PROBLEM',
-  'ABSENT',
-  'NAME_DETAIL_MISMATCH',
-  'NOT_PRINTED',
-  'OTHER',
-]);
+export { INWARD_DOCUMENT_TYPES, MISSING_REASONS };
 
 // Inward Batch Model
 const inwardBatchSchema = new mongoose.Schema(
@@ -202,11 +188,28 @@ const inwardDocumentSchema = new mongoose.Schema(
       ref: 'InwardBatch',
       default: null,
     },
+
+    issuedAt: {
+      type: Date,
+      default: null,
+    },
+
+    issuedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      default: null,
+    },
   },
   {
     timestamps: true,
   },
 );
+
+inwardDocumentSchema.index({
+  tenantId: 1,
+  instituteId: 1,
+  status: 1,
+});
 
 inwardDocumentSchema.index({
   tenantId: 1,

@@ -3,7 +3,7 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { jest } from '@jest/globals';
 import { Student } from '../src/modules/students/student.model.js';
-import { Document } from '../src/modules/documents/document.model.js';
+import { InwardBatch, InwardDocument } from '../src/modules/inward/inward.model.js';
 import { Handover } from '../src/modules/documents/handover.model.js';
 import { AuditLog } from '../src/modules/audit/auditLog.model.js';
 
@@ -21,9 +21,9 @@ const app = createApp();
 
 let world;
 let student;
+let batch;
 let headers;
-let photoFile;
-let receiptFile;
+const createdFiles = [];
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
@@ -33,33 +33,69 @@ const scope = () => ({
   instituteId: world.institutes.ssism._id,
 });
 
-async function createDocuments(statuses, prefix) {
-  return Document.create(
-    statuses.map((status, index) => ({
+async function createDocuments(statuses) {
+  return InwardDocument.create(
+    statuses.map((status) => ({
       ...scope(),
+      batchId: batch._id,
       studentId: student._id,
-      courseId: world.courses.SSISM._id,
-      documentName: `${prefix} ${index + 1}`,
-      documentType: 'Original',
+      documentType: 'Marksheet',
       status,
     })),
   );
 }
 
-function handoverPayload(documentIds) {
+async function createProofFiles() {
+  const fakeReq = {
+    scope: scope(),
+    user: { id: world.users.ssismAdmin._id },
+  };
+  const photo = await save(
+    fakeReq,
+    {
+      buffer: PNG,
+      mimetype: 'image/png',
+      size: PNG.length,
+      originalname: 'receiver.png',
+    },
+    undefined,
+    null,
+    { purpose: 'handover_photo', studentId: student._id },
+  );
+  const receipt = await save(
+    fakeReq,
+    {
+      buffer: PDF,
+      mimetype: 'application/pdf',
+      size: PDF.length,
+      originalname: 'signed-receipt.pdf',
+    },
+    undefined,
+    null,
+    { purpose: 'handover_signature', studentId: student._id },
+  );
+  createdFiles.push(photo, receipt);
+  return { photo, receipt };
+}
+
+function handoverPayload(documentIds, photo, receipt) {
   return {
     studentId: String(student._id),
     documentIds: documentIds.map((document) => String(document._id)),
     receiverType: 'SELF',
     receiverName: 'Test Student',
     receiverMobile: '9876543210',
-    receiverPhotoId: String(photoFile._id),
-    signedReceiptId: String(receiptFile._id),
+    receiverPhotoId: String(photo._id),
+    signedReceiptId: String(receipt._id),
   };
 }
 
-async function submit(documentIds) {
-  return request(app).post('/api/v1/handover').set(headers).send(handoverPayload(documentIds));
+async function submit(documentIds, files) {
+  const { photo, receipt } = files ?? (await createProofFiles());
+  return request(app)
+    .post('/api/v1/handover')
+    .set(headers)
+    .send(handoverPayload(documentIds, photo, receipt));
 }
 
 beforeAll(async () => {
@@ -81,29 +117,22 @@ beforeAll(async () => {
 
   headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
 
-  const fakeReq = {
-    scope: scope(),
-    user: { id: world.users.ssismAdmin._id },
-  };
-
-  photoFile = await save(fakeReq, {
-    buffer: PNG,
-    mimetype: 'image/png',
-    size: PNG.length,
-    originalname: 'receiver.png',
-  });
-
-  receiptFile = await save(fakeReq, {
-    buffer: PDF,
-    mimetype: 'application/pdf',
-    size: PDF.length,
-    originalname: 'signed-receipt.pdf',
+  batch = await InwardBatch.create({
+    ...scope(),
+    universityId: world.affiliations.SSISM.universityId,
+    courseId: world.courses.SSISM._id,
+    examTerm: 'Sem 1',
+    examSession: { month: 5, year: 2026 },
+    documentType: 'Marksheet',
+    receivedDate: new Date(),
+    receivedBy: world.users.ssismAdmin._id,
   });
 });
 
 afterAll(async () => {
-  if (photoFile) await remove(photoFile);
-  if (receiptFile) await remove(receiptFile);
+  for (const file of createdFiles) {
+    await remove(file).catch(() => {});
+  }
 
   await stopDb();
 });
@@ -136,7 +165,7 @@ test('submits handover for multiple documents successfully', async () => {
   expect(String(handover.issuedBy)).toBe(String(world.users.ssismAdmin._id));
   expect(handover.handoverAt).toBeInstanceOf(Date);
 
-  const updatedDocuments = await Document.find({
+  const updatedDocuments = await InwardDocument.find({
     ...scope(),
     _id: { $in: documents.map((document) => document._id) },
   }).lean();
@@ -203,7 +232,7 @@ test('rejects a handover containing a document that is not in custody', async ()
 
   expect(afterCount).toBe(beforeCount);
 
-  const unchangedDocuments = await Document.find({
+  const unchangedDocuments = await InwardDocument.find({
     ...scope(),
     _id: { $in: documents.map((document) => document._id) },
   }).lean();
@@ -255,7 +284,7 @@ test('rolls back handover and document updates if audit creation fails', async (
   expect(afterHandoverCount).toBe(beforeHandoverCount);
   expect(afterAuditCount).toBe(beforeAuditCount);
 
-  const unchangedDocuments = await Document.find({
+  const unchangedDocuments = await InwardDocument.find({
     ...scope(),
     _id: { $in: documents.map((document) => document._id) },
   }).lean();

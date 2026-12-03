@@ -9,15 +9,11 @@ import { PERMISSIONS } from '../../constants/permissions.js';
 
 import * as controller from './report.controller.js';
 
-import {
-  reportDocumentIdParams,
-  notReceivedListQuery,
-  updateNotReceivedFollowUpSchema,
-} from './report.validation.js';
+import { notReceivedListQuery } from './report.validation.js';
 
 const router = Router();
 
-// API 1: Get Not-Received Documents
+// API 1: Get Not-Received Documents (Reports module is read-only; follow-up edits live in Inward)
 router.get(
   '/not-received',
   auth,
@@ -27,19 +23,6 @@ router.get(
     query: notReceivedListQuery,
   }),
   controller.getNotReceivedDocuments,
-);
-
-// API 2: Add / Update Follow-up Details
-router.patch(
-  '/not-received/:id/follow-up',
-  auth,
-  tenantScope,
-  requirePermission(PERMISSIONS.INWARD_MANAGE),
-  validate({
-    params: reportDocumentIdParams,
-    body: updateNotReceivedFollowUpSchema,
-  }),
-  controller.updateFollowUp,
 );
 
 export default router;

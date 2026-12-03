@@ -41,3 +41,21 @@ export const setupLinkLimiter = rateLimit({
     });
   },
 });
+
+// Excel student import: at most 5 imports per authenticated user per minute
+export const importLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  limit: 5,
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+  keyGenerator: (req) => (req.user?.id ? `user:${req.user.id}` : `ip:${ipKeyGenerator(req.ip)}`),
+  handler: (_req, res) => {
+    res.status(429).json({
+      success: false,
+      error: {
+        code: ERROR_CODES.TOO_MANY_REQUESTS,
+        message: 'Too many import requests. Please wait a minute and try again.',
+      },
+    });
+  },
+});

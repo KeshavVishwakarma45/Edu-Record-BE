@@ -2,6 +2,7 @@ import Joi from 'joi';
 import { objectId, listQuery } from '../../utils/validators.js';
 import {
   CLEARANCE_ACTION_STATUSES,
+  CLEARANCE_STATUSES,
   CLEARANCE_STATUS_LIST,
 } from '../../constants/clearanceStatuses.js';
 
@@ -30,7 +31,12 @@ export const createClearanceApplicationSchema = Joi.object({
 // A remark can be updated independently.
 // NOT_CLEAR requires a reason.
 export const updateClearanceItemSchema = Joi.object({
-  status: Joi.string().valid(...CLEARANCE_ACTION_STATUSES),
+  status: Joi.string()
+    .valid(...CLEARANCE_ACTION_STATUSES)
+    .when('amountDue', {
+      is: Joi.number().greater(0).required(),
+      then: Joi.invalid(CLEARANCE_STATUSES.CLEAR),
+    }),
 
   remark: Joi.when('status', {
     is: 'NOT_CLEAR',

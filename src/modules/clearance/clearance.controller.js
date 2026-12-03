@@ -10,6 +10,16 @@ export const createApplication = asyncHandler(async (req, res) => {
   sendSuccess(res, result, 201);
 });
 
+// CLR-4: Sync missing mandatory departments for an open clearance application.
+export const syncApplicationDepartments = asyncHandler(async (req, res) => {
+  const result = await clearanceService.syncApplicationDepartments(
+    req,
+    req.params.clearanceApplicationId,
+  );
+
+  sendSuccess(res, result);
+});
+
 // CLR-02: List clearance applications.
 export const listApplications = asyncHandler(async (req, res) => {
   const { rows, meta } = await clearanceService.listApplications(req);

@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
 import { createApp } from '../src/app.js';
 
 import { Student } from '../src/modules/students/student.model.js';
-import { Document } from '../src/modules/documents/document.model.js';
+import { InwardBatch, InwardDocument } from '../src/modules/inward/inward.model.js';
 import { Handover } from '../src/modules/documents/handover.model.js';
 
 import { CATEGORIES } from '../src/constants/categories.js';
@@ -43,23 +43,33 @@ beforeAll(async () => {
 
   headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
 
-  const documents = await Document.create([
+  const batch = await InwardBatch.create({
+    tenantId: world.tenantId,
+    instituteId: world.institutes.ssism._id,
+    universityId: world.affiliations.SSISM.universityId,
+    courseId: world.courses.SSISM._id,
+    examTerm: 'Sem 1',
+    examSession: { month: 5, year: 2026 },
+    documentType: 'Marksheet',
+    receivedDate: new Date('2026-11-01T10:00:00.000Z'),
+    receivedBy: world.users.ssismAdmin._id,
+  });
+
+  const documents = await InwardDocument.create([
     {
       tenantId: world.tenantId,
       instituteId: world.institutes.ssism._id,
+      batchId: batch._id,
       studentId: student._id,
-      courseId: world.courses.SSISM._id,
-      documentName: '10th Marksheet',
-      documentType: 'Original',
+      documentType: 'Marksheet',
       status: DOCUMENT_STATUSES.ISSUED,
     },
     {
       tenantId: world.tenantId,
       instituteId: world.institutes.ssism._id,
+      batchId: batch._id,
       studentId: student._id,
-      courseId: world.courses.SSISM._id,
-      documentName: '12th Marksheet',
-      documentType: 'Original',
+      documentType: 'Degree',
       status: DOCUMENT_STATUSES.ISSUED,
     },
   ]);
@@ -101,7 +111,7 @@ test('fetches handover history with student, document and staff details', async 
   expect(res.body.data[0].studentName).toBe('Ram Agrawal');
   expect(res.body.data[0].enrollmentNumber).toBe('ENR-HISTORY001');
 
-  expect(res.body.data[0].documents[0].documentName).toBe('12th Marksheet');
+  expect(res.body.data[0].documents[0].documentName).toBe('Degree (Sem 1)');
 
   expect(res.body.data[0].issuingStaffName).toBe(world.users.ssismAdmin.name);
 

@@ -14,6 +14,9 @@ const fileSchema = new mongoose.Schema(
     originalName: { type: String, default: '' },
     mimeType: { type: String, required: true },
     size: { type: Number, required: true },
+    purpose: { type: String, default: null },
+    studentId: { type: ObjectId, ref: 'Student', default: null },
+    usedByHandoverId: { type: ObjectId, ref: 'Handover', default: null },
   },
   { timestamps: true },
 );

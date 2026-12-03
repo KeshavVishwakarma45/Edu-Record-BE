@@ -159,8 +159,8 @@ test('filters by course, document type and inward batch received date', async ()
       search: 'RPT-FILTER',
       courseId: String(world.courses.SSISM._id),
       documentType: 'Marksheet',
-      fromDate: '2026-11-01T00:00:00.000Z',
-      toDate: '2026-11-05T00:00:00.000Z',
+      fromDate: '2026-11-01',
+      toDate: '2026-11-05',
     });
 
   expect(res.status).toBe(200);
@@ -191,88 +191,44 @@ test('supports server-side pagination', async () => {
   });
 });
 
-test('updates follow-up date independently and reason independently', async () => {
-  const { document } = await createReportRecord({
+test('rejects timestamps in fromDate and toDate (strict YYYY-MM-DD only)', async () => {
+  const res = await request(app)
+    .get(GET_URL)
+    .set(headers)
+    .query({ fromDate: '2026-11-01T00:00:00.000Z' });
+  expect(res.status).toBe(400);
+});
+
+test('RPT-2: Reports module is read-only and follow-up updates go through Inward', async () => {
+  const { batch, document } = await createReportRecord({
     name: 'RPT-PATCH-STUDENT',
     reason: 'ABSENT',
     followUpDate: '2026-11-20',
   });
 
-  const baseUrl = `${GET_URL}/${document._id}/follow-up`;
+  // Separate Reports PATCH route is removed (404)
+  const removedRes = await request(app)
+    .patch(`${GET_URL}/${document._id}/follow-up`)
+    .set(headers)
+    .send({ followUpDate: '2026-11-25' });
+  expect(removedRes.status).toBe(404);
 
-  // Update only follow-up date.
-  const dateRes = await request(app).patch(baseUrl).set(headers).send({
-    followUpDate: '2026-11-25',
-  });
-
-  expect(dateRes.status).toBe(200);
-  expect(dateRes.body.data.reason).toBe('ABSENT');
-  expect(dateRes.body.data.followUpDate).toBe('2026-11-25T00:00:00.000Z');
-
-  // Update only reason and its explanation.
-  const reasonRes = await request(app).patch(baseUrl).set(headers).send({
-    reason: 'OTHER',
-    otherReason: 'Awaiting university dispatch',
-  });
-
-  expect(reasonRes.status).toBe(200);
-  expect(reasonRes.body.data.reason).toBe('OTHER');
-  expect(reasonRes.body.data.otherReason).toBe('Awaiting university dispatch');
-
-  // Previous follow-up date should remain unchanged.
-  expect(reasonRes.body.data.followUpDate).toBe('2026-11-25T00:00:00.000Z');
+  // Follow-up updates use the Inward module endpoint
+  const inwardRes = await request(app)
+    .patch(`/api/v1/inward-batches/${batch._id}/missing/${document._id}`)
+    .set(headers)
+    .send({
+      reason: 'OTHER',
+      otherReason: 'Awaiting university dispatch',
+      followUpDate: '2026-11-25',
+    });
+  expect(inwardRes.status).toBe(200);
 
   const saved = await InwardDocument.findOne({
     tenantId: world.tenantId,
     instituteId: world.institutes.ssism._id,
     _id: document._id,
   });
-
   expect(saved.missingDetails.reason).toBe('OTHER');
   expect(saved.missingDetails.otherReason).toBe('Awaiting university dispatch');
-});
-
-test('rejects OTHER without otherReason', async () => {
-  const { document } = await createReportRecord();
-
-  const res = await request(app).patch(`${GET_URL}/${document._id}/follow-up`).set(headers).send({
-    reason: 'OTHER',
-  });
-
-  expect(res.status).toBe(400);
-});
-
-test('rejects an empty PATCH request', async () => {
-  const { document } = await createReportRecord();
-
-  const res = await request(app)
-    .patch(`${GET_URL}/${document._id}/follow-up`)
-    .set(headers)
-    .send({});
-
-  expect(res.status).toBe(400);
-});
-
-test('does not allow follow-up updates for other document statuses', async () => {
-  const { document } = await createReportRecord({
-    status: DOCUMENT_STATUSES.EXPECTED,
-  });
-
-  const res = await request(app).patch(`${GET_URL}/${document._id}/follow-up`).set(headers).send({
-    followUpDate: '2026-11-25',
-  });
-
-  expect(res.status).toBe(409);
-});
-
-test('does not allow updating another institute document', async () => {
-  const { document } = await createReportRecord({
-    institute: 'ssec',
-  });
-
-  const res = await request(app).patch(`${GET_URL}/${document._id}/follow-up`).set(headers).send({
-    followUpDate: '2026-11-25',
-  });
-
-  expect(res.status).toBe(404);
 });

@@ -44,13 +44,14 @@ async function createStudent(instituteCode, scholarNo) {
   });
 }
 
-async function createClearanceApplication(student, instituteCode = 'SSISM') {
+async function createClearanceApplication(student, status = 'OPEN', instituteCode = 'SSISM') {
   const institute = world.institutes[instituteCode.toLowerCase() === 'ssism' ? 'ssism' : 'ssec'];
 
   return ClearanceApplication.create({
     tenantId: world.tenantId,
     instituteId: institute._id,
     studentId: student._id,
+    status,
     lastClassAttended: 'BCA 3rd Year',
     leavingReason: 'Course Completed',
   });
@@ -137,16 +138,16 @@ beforeAll(async () => {
     status: CLEARANCE_STATUSES.PENDING,
   });
 
-  // TC records for the attention dashboard.
-  const pendingApplication = await createClearanceApplication(ssismStudent);
+  // TC records for the attention dashboard (linked to historical/closed applications).
+  const pendingApplication = await createClearanceApplication(ssismStudent, 'CLOSED');
   await createTc(ssismStudent, pendingApplication, 'pending_approval', 'PENDING');
 
   const ssismStudent2 = await createStudent('SSISM', 'DASH-SSISM-002');
-  const approvedApplication = await createClearanceApplication(ssismStudent2);
+  const approvedApplication = await createClearanceApplication(ssismStudent2, 'CLOSED');
   await createTc(ssismStudent2, approvedApplication, 'approved', 'APPROVED');
 
   // An issued TC for the recent-TCs endpoint.
-  const issuedApplication = await createClearanceApplication(ssismStudent);
+  const issuedApplication = await createClearanceApplication(ssismStudent, 'CLOSED');
   issuedTc = await createTc(ssismStudent, issuedApplication, 'issued', 'ISSUED');
 
   // Data in the second institute verifies institute-level isolation.

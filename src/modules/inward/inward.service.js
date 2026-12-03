@@ -8,9 +8,9 @@ import { scoped } from '../../utils/scoped.js';
 import { findScopedOr404 } from '../../utils/findScoped.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { audit } from '../../utils/audit.js';
+import { withTransaction } from '../../utils/transaction.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { searchFilter, sortOption, pageOptions } from '../../utils/listQuery.js';
-import { withTransaction } from '../../utils/transaction.js';
 
 const ENTITY = 'inward document';
 
@@ -142,41 +142,65 @@ export async function updateReceipt(req, batchId, receiptId, changes) {
 export async function receiveMissing(req, newBatchId, missingId, data) {
   const newBatch = await findScopedOr404(req, InwardBatch, newBatchId, 'inward batch');
 
-  const document = await findScopedOr404(req, InwardDocument, missingId, ENTITY);
+  const existing = await findScopedOr404(req, InwardDocument, missingId, ENTITY);
 
-  if (document.status !== DOCUMENT_STATUSES.NOT_RECEIVED) {
+  if (existing.status !== DOCUMENT_STATUSES.NOT_RECEIVED) {
     throw ApiError.conflict('This document is not marked as missing');
   }
 
-  if (document.documentType !== newBatch.documentType) {
+  if (existing.documentType !== newBatch.documentType) {
     throw ApiError.badRequest('Document type does not match the new inward batch');
   }
 
-  const before = document.toObject();
+  const origBatch = await InwardBatch.findOne({
+    ...scoped(req),
+    _id: existing.batchId,
+  })
+    .select('courseId universityId')
+    .lean();
 
-  document.status = DOCUMENT_STATUSES.IN_CUSTODY;
-  document.receivedInBatchId = newBatch._id;
-  document.receivedBy = req.user.id;
-  document.custodyDate = new Date();
-
-  if (!document.missingDetails) {
-    document.missingDetails = {};
+  if (
+    !origBatch ||
+    String(origBatch.courseId) !== String(newBatch.courseId) ||
+    String(origBatch.universityId) !== String(newBatch.universityId)
+  ) {
+    throw ApiError.badRequest('Course or university does not match the new inward batch');
   }
 
+  const updateFields = {
+    status: DOCUMENT_STATUSES.IN_CUSTODY,
+    receivedInBatchId: newBatch._id,
+    receivedBy: req.user.id,
+    custodyDate: new Date(),
+    updatedBy: req.user.id,
+  };
+
   if (data.documentSerialNo !== undefined) {
-    document.documentSerialNo = data.documentSerialNo;
+    updateFields.documentSerialNo = data.documentSerialNo;
   }
 
   if (data.storageLocation) {
-    document.storageLocation = {
+    updateFields.storageLocation = {
       almirah: data.storageLocation.almirah ?? '',
       fileNo: data.storageLocation.fileNo ?? '',
     };
   }
 
-  await document.save();
+  const document = await InwardDocument.findOneAndUpdate(
+    {
+      ...scoped(req),
+      _id: existing._id,
+      status: DOCUMENT_STATUSES.NOT_RECEIVED,
+    },
+    { $set: updateFields },
+    { new: true },
+  );
 
-  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, document._id, before, document);
+  if (!document) {
+    throw ApiError.conflict('This document was already updated');
+  }
+
+  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, document._id, existing, document);
 
   return document;
 }

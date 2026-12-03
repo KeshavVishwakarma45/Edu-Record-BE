@@ -4,7 +4,8 @@ import { ERROR_CODES } from '../utils/errorCodes.js';
 
 const MAX_EXCEL_SIZE = 2 * 1024 * 1024;
 
-const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const ALLOWED_XLSX_MIMES = new Set([XLSX_MIME, 'application/octet-stream']);
 
 export const uploadExcel = (fieldName = 'file') => {
   const parser = multer({
@@ -18,7 +19,7 @@ export const uploadExcel = (fieldName = 'file') => {
     fileFilter: (_req, file, done) => {
       const isXlsx = file.originalname.toLowerCase().endsWith('.xlsx');
 
-      if (isXlsx && file.mimetype === XLSX_MIME) {
+      if (isXlsx && ALLOWED_XLSX_MIMES.has(file.mimetype)) {
         return done(null, true);
       }
 

@@ -65,8 +65,27 @@ const clearanceApplicationSchema = new mongoose.Schema(
       type: declarationsSchema,
       default: () => ({}),
     },
+
+    status: {
+      type: String,
+      enum: ['OPEN', 'CLOSED'],
+      default: 'OPEN',
+    },
   },
   { timestamps: true },
+);
+
+// Only one open clearance application per student per institute (CLR-5)
+clearanceApplicationSchema.index(
+  {
+    tenantId: 1,
+    instituteId: 1,
+    studentId: 1,
+  },
+  {
+    unique: true,
+    partialFilterExpression: { status: 'OPEN' },
+  },
 );
 
 clearanceApplicationSchema.index({
