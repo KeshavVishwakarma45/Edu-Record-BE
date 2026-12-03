@@ -18,6 +18,19 @@ export function requirePermission(...needed) {
   };
 }
 
+// Allows access when the user holds at least one of the listed permissions.
+export function requireAnyPermission(...allowed) {
+  return (req, _res, next) => {
+    if (!req.scope) {
+      return next(new Error('requireAnyPermission must come after tenantScope'));
+    }
+    if (!allowed.some((permission) => req.scope.permissions.includes(permission))) {
+      return next(ApiError.forbidden('Your role cannot do this'));
+    }
+    next();
+  };
+}
+
 // For organisation-wide actions (combine institutes, create admins): only the Super Admin.
 export function requireSuperAdmin(req, _res, next) {
   if (!req.user?.isSuperAdmin) {

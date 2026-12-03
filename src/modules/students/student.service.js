@@ -1,6 +1,9 @@
+import zlib from 'node:zlib';
 import ExcelJS from 'exceljs';
 
 import { University } from '../institutes/university.model.js';
+import { Institute } from '../institutes/institute.model.js';
+import { User } from '../users/user.model.js';
 
 import { ApiError } from '../../utils/ApiError.js';
 import { File } from '../files/file.model.js';
@@ -8,19 +11,31 @@ import * as storage from '../../utils/storage.js';
 
 import { Student } from './student.model.js';
 import { Course } from '../courses/course.model.js';
+import { TC } from '../tc/tc.model.js';
+import { ClearanceApplication } from '../clearance/clearanceApplication.model.js';
+import { ClearanceItem } from '../clearance/clearanceItem.model.js';
+import { InwardBatch, InwardDocument } from '../inward/inward.model.js';
+import { Document } from '../documents/document.model.js';
+import { Handover } from '../documents/handover.model.js';
 import { COURSE_PATTERNS } from '../../constants/coursePatterns.js';
+import { CATEGORIES } from '../../constants/categories.js';
+import { GENDERS } from '../../constants/genders.js';
+import { STUDENT_STATUSES } from '../../constants/statuses.js';
 
 import { studentImportRowSchema } from './student.validation.js';
 
 import { scoped } from '../../utils/scoped.js';
 import { findScopedOr404 } from '../../utils/findScoped.js';
-import { searchFilter, sortOption, pageOptions } from '../../utils/listQuery.js';
+import { escapeRegex, searchFilter, sortOption, pageOptions } from '../../utils/listQuery.js';
 import { withTransaction } from '../../utils/transaction.js';
 import { audit } from '../../utils/audit.js';
 
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 
 const ENTITY = 'student';
+const MAX_IMPORT_ROWS = 1000;
+const MAX_UNCOMPRESSED_XLSX_BYTES = 20 * 1024 * 1024;
+const MAX_ZIP_ENTRIES = 500;
 
 const COLUMNS = [
   'scholarNo',
@@ -38,10 +53,14 @@ const COLUMNS = [
   'admissionDate',
   'courseShortCode',
   'branch',
+  'track',
   'batch',
   'previousSchool',
   'status',
 ];
+
+// Required headers for backward compatibility with existing Excel templates without `track`
+const REQUIRED_IMPORT_COLUMNS = COLUMNS.filter((column) => column !== 'track');
 
 // Student Listing API
 export async function list(req) {
@@ -57,6 +76,7 @@ export async function list(req) {
       'enrollmentNo',
       'rollNo',
       'mobile',
+      'track',
     ]),
   };
 
@@ -69,7 +89,14 @@ export async function list(req) {
   const { skip } = pageOptions(req.query);
 
   const [rows, total] = await Promise.all([
-    Student.find(filter).sort(sortOption(sort)).skip(skip).limit(limit).lean(),
+    Student.find(filter)
+      .select(
+        'scholarNo enrollmentNo rollNo name fatherName courseId branch track batch semester status',
+      )
+      .sort(sortOption(sort))
+      .skip(skip)
+      .limit(limit)
+      .lean(),
     Student.countDocuments(filter),
   ]);
 
@@ -86,6 +113,7 @@ export async function list(req) {
     const course = courseMap.get(String(row.courseId));
     return {
       ...row,
+      track: row.track ?? '',
       semester: row.semester ?? null,
       coursePattern: course?.pattern ?? null,
       courseDuration: course?.duration ?? null,
@@ -97,11 +125,7 @@ export async function list(req) {
 
 // Get Single Student
 export async function getById(req, id) {
-  const student = await findScopedOr404(req, Student, id, ENTITY);
-
-  if (student.deletedAt) {
-    throw ApiError.notFound('Student not found');
-  }
+  const student = await getActiveStudent(req, id);
 
   const course = await Course.findOne({
     ...scoped(req),
@@ -113,6 +137,7 @@ export async function getById(req, id) {
   const result = student.toObject ? student.toObject() : student;
   return {
     ...result,
+    track: result.track ?? '',
     semester: result.semester ?? null,
     coursePattern: course?.pattern ?? null,
     courseDuration: course?.duration ?? null,
@@ -144,10 +169,99 @@ function getCellValue(value) {
     }
   }
 
+  if (typeof value === 'number') return String(value);
+
   return typeof value === 'string' ? value.trim() : value;
 }
-function escapeRegex(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// Reject ZIP bombs before ExcelJS unpacks the workbook into memory.
+// Never trust attacker-controlled header uncompressedSize alone: actually inflate each entry with a hard byte cap.
+function assertSafeZipBuffer(buffer) {
+  const minOffset = Math.max(0, buffer.length - 65557);
+  let eocdOffset = -1;
+  for (let i = buffer.length - 22; i >= minOffset; i--) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw ApiError.badRequest('Invalid or corrupted Excel file');
+  }
+
+  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  if (totalEntries === 0 || totalEntries > MAX_ZIP_ENTRIES) {
+    throw ApiError.badRequest('Excel archive contains too many entries');
+  }
+
+  const cdOffset = buffer.readUInt32LE(eocdOffset + 16);
+  let offset = cdOffset;
+  let totalActualUncompressed = 0;
+
+  for (let idx = 0; idx < totalEntries; idx++) {
+    if (offset + 46 > buffer.length || buffer.readUInt32LE(offset) !== 0x02014b50) {
+      throw ApiError.badRequest('Invalid or corrupted Excel file');
+    }
+
+    const compressionMethod = buffer.readUInt16LE(offset + 10);
+    const compressedSize = buffer.readUInt32LE(offset + 20);
+    const declaredUncompressed = buffer.readUInt32LE(offset + 24);
+    const fileNameLen = buffer.readUInt16LE(offset + 28);
+    const extraLen = buffer.readUInt16LE(offset + 30);
+    const commentLen = buffer.readUInt16LE(offset + 32);
+    const localHeaderOffset = buffer.readUInt32LE(offset + 42);
+
+    if (declaredUncompressed > MAX_UNCOMPRESSED_XLSX_BYTES) {
+      throw ApiError.badRequest('Excel file decompressed content exceeds the allowed limit');
+    }
+
+    if (
+      localHeaderOffset + 30 > buffer.length ||
+      buffer.readUInt32LE(localHeaderOffset) !== 0x04034b50
+    ) {
+      throw ApiError.badRequest('Invalid or corrupted Excel file');
+    }
+
+    const localNameLen = buffer.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLen = buffer.readUInt16LE(localHeaderOffset + 28);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const dataEnd = dataStart + compressedSize;
+
+    if (dataEnd > buffer.length) {
+      throw ApiError.badRequest('Invalid or corrupted Excel file');
+    }
+
+    const remaining = MAX_UNCOMPRESSED_XLSX_BYTES - totalActualUncompressed;
+    let actualEntrySize = 0;
+
+    if (compressionMethod === 0) {
+      actualEntrySize = compressedSize;
+      if (actualEntrySize > remaining) {
+        throw ApiError.badRequest('Excel file decompressed content exceeds the allowed limit');
+      }
+    } else if (compressionMethod === 8) {
+      try {
+        const inflated = zlib.inflateRawSync(buffer.subarray(dataStart, dataEnd), {
+          maxOutputLength: remaining,
+        });
+        actualEntrySize = inflated.length;
+      } catch (err) {
+        if (err?.code === 'ERR_BUFFER_TOO_LARGE') {
+          throw ApiError.badRequest('Excel file decompressed content exceeds the allowed limit');
+        }
+        throw ApiError.badRequest('Invalid or corrupted Excel file');
+      }
+    } else {
+      throw ApiError.badRequest('Unsupported compression method in Excel archive');
+    }
+
+    totalActualUncompressed += actualEntrySize;
+    if (totalActualUncompressed > MAX_UNCOMPRESSED_XLSX_BYTES) {
+      throw ApiError.badRequest('Excel file decompressed content exceeds the allowed limit');
+    }
+
+    offset += 46 + fileNameLen + extraLen + commentLen;
+  }
 }
 
 // Generate the downloadable Excel template
@@ -181,69 +295,102 @@ export async function downloadImportTemplate(req) {
     fatherName: 'Ramesh Sharma',
     motherName: 'Sunita Sharma',
     dob: '2005-01-15',
-    gender: 'Male',
-    category: 'GEN',
+    gender: GENDERS.MALE,
+    category: CATEGORIES.GEN,
     religion: 'Hindu',
     address: 'Bhopal',
     mobile: '9876543210',
     admissionDate: '2024-07-01',
     courseShortCode: sampleCourse.shortCode,
     branch: sampleCourse.branch || '',
+    track: 'Harda',
     batch: '2024-27',
     previousSchool: '',
-    status: 'Studying',
+    status: STUDENT_STATUSES.STUDYING,
   });
 
   return workbook.xlsx.writeBuffer();
 }
 
+function resolveCourseForImportRow(validInstituteCourses, studentData) {
+  const shortCodeLower = studentData.courseShortCode.toLowerCase();
+  const validCourses = validInstituteCourses.filter((course) => {
+    if ((course.shortCode ?? '').toLowerCase() !== shortCodeLower) return false;
+    if (studentData.branch) {
+      return course.branch === studentData.branch;
+    }
+    return true;
+  });
+
+  if (validCourses.length === 0) {
+    return { error: `Invalid course short code or branch: ${studentData.courseShortCode}` };
+  }
+  if (validCourses.length > 1) {
+    return {
+      error: `Course short code ${studentData.courseShortCode} is ambiguous. Enter the matching branch in the branch column.`,
+    };
+  }
+  return { course: validCourses[0] };
+}
+
 // Import Students from Excel
 export async function importStudents(req) {
+  assertSafeZipBuffer(req.file.buffer);
+
   const workbook = new ExcelJS.Workbook();
-  await workbook.xlsx.load(req.file.buffer);
+  try {
+    await workbook.xlsx.load(req.file.buffer);
+  } catch {
+    throw ApiError.badRequest('Invalid or corrupted Excel file');
+  }
 
   const sheet = workbook.getWorksheet('Students') || workbook.worksheets[0];
 
   if (!sheet || sheet.rowCount < 2) {
-    return {
-      totalRows: 0,
-      imported: 0,
-      failed: 0,
-      errors: [],
-    };
+    throw ApiError.badRequest('Excel sheet is empty or has no student rows');
+  }
+
+  // Check highest populated row index and worksheet boundaries to catch sparse workbooks (e.g. row 1,048,576).
+  const highestRow = Math.max(sheet.rowCount, sheet.dimensions?.bottom ?? 0, sheet.actualRowCount);
+  if (highestRow - 1 > MAX_IMPORT_ROWS) {
+    throw ApiError.badRequest(`At most ${MAX_IMPORT_ROWS} rows can be imported per file`);
   }
 
   const headers = sheet.getRow(1).values.slice(1);
-  const missingHeaders = COLUMNS.filter((column) => !headers.includes(column));
+  const missingHeaders = REQUIRED_IMPORT_COLUMNS.filter((column) => !headers.includes(column));
 
   if (missingHeaders.length) {
-    return {
-      totalRows: 0,
-      imported: 0,
-      failed: 0,
-      errors: [
-        {
-          row: 1,
-          message: `Missing columns: ${missingHeaders.join(', ')}`,
-        },
-      ],
-    };
+    throw ApiError.badRequest(`Missing columns: ${missingHeaders.join(', ')}`);
   }
 
+  // Preload all institute courses once in a single query.
+  const instituteCourses = await Course.find(scoped(req))
+    .populate({
+      path: 'affiliationId',
+      match: {
+        tenantId: req.scope.tenantId,
+        instituteId: req.scope.instituteId,
+      },
+    })
+    .lean();
+  const validInstituteCourses = instituteCourses.filter((course) => course.affiliationId);
+
   const errors = [];
-  const imported = [];
+  const candidates = [];
   const scholarNumbers = new Set();
   const enrollmentNumbers = new Set();
 
   let totalRows = 0;
 
-  for (let rowNumber = 2; rowNumber <= sheet.rowCount; rowNumber++) {
+  for (let rowNumber = 2; rowNumber <= highestRow; rowNumber++) {
     const row = sheet.getRow(rowNumber);
     const data = {};
 
     COLUMNS.forEach((column) => {
       const columnIndex = headers.indexOf(column) + 1;
-      data[column] = getCellValue(row.getCell(columnIndex).value);
+      if (columnIndex > 0) {
+        data[column] = getCellValue(row.getCell(columnIndex).value);
+      }
     });
 
     if (Object.values(data).every((value) => value === '')) {
@@ -289,140 +436,123 @@ export async function importStudents(req) {
       continue;
     }
 
-    try {
-      // Check that the selected course belongs to this institute
-      const courseFilter = {
-        ...scoped(req),
-        shortCode: new RegExp(`^${escapeRegex(studentData.courseShortCode)}$`, 'i'),
-      };
-      // Use branch to distinguish courses having the same short code
-      if (studentData.branch) {
-        courseFilter.branch = studentData.branch;
-      }
-
-      const matchingCourses = await Course.find(courseFilter)
-        .populate({
-          path: 'affiliationId',
-          match: {
-            tenantId: req.scope.tenantId,
-            instituteId: req.scope.instituteId,
-          },
-        })
-        .limit(2)
-        .lean();
-
-      const validCourses = matchingCourses.filter((course) => course.affiliationId);
-
-      if (validCourses.length === 0) {
-        errors.push({
-          row: rowNumber,
-          messages: [`Invalid course short code or branch: ${studentData.courseShortCode}`],
-        });
-        continue;
-      }
-
-      if (validCourses.length > 1) {
-        errors.push({
-          row: rowNumber,
-          messages: [
-            `Course short code ${studentData.courseShortCode} is ambiguous. Enter the matching branch in the branch column.`,
-          ],
-        });
-        continue;
-      }
-
-      const course = validCourses[0];
-
-      // Automatically convert short code into MongoDB Course ID
-      studentData.courseId = course._id;
-      delete studentData.courseShortCode;
-
-      const universityId = course.affiliationId.universityId;
-
-      const existingScholar = await Student.findOne({
-        ...scoped(req),
-        scholarNo: studentData.scholarNo,
-      }).lean();
-
-      if (existingScholar) {
-        errors.push({
-          row: rowNumber,
-          messages: ['Scholar number already exists in this institute'],
-        });
-        continue;
-      }
-
-      if (studentData.enrollmentNo) {
-        const existingEnrollment = await Student.findOne({
-          tenantId: req.scope.tenantId,
-          universityId,
-          enrollmentNo: studentData.enrollmentNo,
-        }).lean();
-
-        if (existingEnrollment) {
-          errors.push({
-            row: rowNumber,
-            messages: ['Enrollment number already exists in this university'],
-          });
-          continue;
-        }
-      }
-
-      const student = await withTransaction(async (session) => {
-        const [createdStudent] = await Student.create(
-          [
-            {
-              ...studentData,
-              universityId,
-              ...scoped(req),
-              createdBy: req.user.id,
-              updatedBy: req.user.id,
-            },
-          ],
-          { session, ordered: true },
-        );
-
-        await audit(
-          req,
-          AUDIT_ACTIONS.CREATE,
-          'student',
-          createdStudent._id,
-          null,
-          createdStudent,
-          session,
-        );
-
-        return createdStudent;
-      });
-
-      imported.push(student);
-      scholarNumbers.add(scholarKey);
-
-      if (enrollmentKey) {
-        enrollmentNumbers.add(enrollmentKey);
-      }
-    } catch (err) {
-      if (err.code === 11000) {
-        errors.push({
-          row: rowNumber,
-          messages: ['Duplicate student record'],
-        });
-        continue;
-      }
-
-      throw err;
+    const { course, error: courseError } = resolveCourseForImportRow(
+      validInstituteCourses,
+      studentData,
+    );
+    if (courseError) {
+      errors.push({ row: rowNumber, messages: [courseError] });
+      continue;
     }
+
+    studentData.courseId = course._id;
+    delete studentData.courseShortCode;
+
+    scholarNumbers.add(scholarKey);
+    if (enrollmentKey) {
+      enrollmentNumbers.add(enrollmentKey);
+    }
+
+    candidates.push({
+      rowNumber,
+      universityId: course.affiliationId.universityId,
+      studentData,
+    });
   }
+
+  if (candidates.length === 0) {
+    return {
+      totalRows,
+      imported: 0,
+      failed: errors.length,
+      errors,
+    };
+  }
+
+  // Batch-load existing scholar numbers and enrollment numbers in two queries instead of per row.
+  const scholarRegexes = candidates.map(
+    (c) => new RegExp(`^${escapeRegex(c.studentData.scholarNo)}$`, 'i'),
+  );
+  const candidateEnrollments = candidates.map((c) => c.studentData.enrollmentNo).filter(Boolean);
+
+  const [existingScholars, existingEnrollments] = await Promise.all([
+    Student.find({
+      ...scoped(req),
+      scholarNo: { $in: scholarRegexes },
+    })
+      .select('scholarNo')
+      .lean(),
+    candidateEnrollments.length
+      ? Student.find({
+          tenantId: req.scope.tenantId,
+          enrollmentNo: { $in: candidateEnrollments },
+        })
+          .select('universityId enrollmentNo')
+          .lean()
+      : [],
+  ]);
+
+  const existingScholarSet = new Set(existingScholars.map((s) => s.scholarNo.toLowerCase()));
+  const existingEnrollmentSet = new Set(
+    existingEnrollments.map((s) => `${String(s.universityId)}:${s.enrollmentNo}`),
+  );
+
+  const toCreate = [];
+  for (const candidate of candidates) {
+    if (existingScholarSet.has(candidate.studentData.scholarNo.toLowerCase())) {
+      errors.push({
+        row: candidate.rowNumber,
+        messages: ['Scholar number already exists in this institute'],
+      });
+      continue;
+    }
+
+    if (
+      candidate.studentData.enrollmentNo &&
+      existingEnrollmentSet.has(
+        `${String(candidate.universityId)}:${candidate.studentData.enrollmentNo}`,
+      )
+    ) {
+      errors.push({
+        row: candidate.rowNumber,
+        messages: ['Enrollment number already exists in this university'],
+      });
+      continue;
+    }
+
+    toCreate.push(candidate);
+  }
+
+  let importedCount = 0;
+  if (toCreate.length > 0) {
+    const scope = scoped(req);
+    const docs = toCreate.map((c) => ({
+      ...c.studentData,
+      universityId: c.universityId,
+      ...scope,
+      createdBy: req.user.id,
+      updatedBy: req.user.id,
+    }));
+
+    const createdStudents = await withTransaction(async (session) => {
+      const inserted = await Student.create(docs, { session, ordered: true });
+      for (const created of inserted) {
+        await audit(req, AUDIT_ACTIONS.CREATE, 'student', created._id, null, created, session);
+      }
+      return inserted;
+    });
+    importedCount = createdStudents.length;
+  }
+
+  errors.sort((a, b) => a.row - b.row);
 
   return {
     totalRows,
-    imported: imported.length,
-    failed: errors.filter((item) => item.row !== 1).length,
+    imported: importedCount,
+    failed: errors.length,
     errors,
   };
 }
-
-// Yahan importStudents() function close ho gaya hai.
 
 /**
  * Verify that the selected course belongs to the selected university.
@@ -546,13 +676,39 @@ export async function update(req, studentId, data) {
   // Verify student exists, belongs to the selected institute and is active.
   const existingStudent = await getActiveStudent(req, studentId);
 
-  // Verify the selected course belongs to this institute and validate semester.
-  const { universityId, course } = await checkCourse(
-    req,
-    data.courseId ?? existingStudent.courseId,
-  );
+  // Only re-check course and recompute universityId when courseId actually changes.
+  let universityId = existingStudent.universityId;
+  let course;
+  if (data.courseId && String(data.courseId) !== String(existingStudent.courseId)) {
+    const checked = await checkCourse(req, data.courseId);
+    universityId = checked.universityId;
+    course = checked.course;
+  } else {
+    const existingCourse = await Course.findOne({
+      ...scoped(req),
+      _id: existingStudent.courseId,
+    })
+      .select('pattern duration')
+      .lean();
+    if (!existingCourse) {
+      throw ApiError.badRequest('Please correct the highlighted fields', [
+        { field: 'courseId', message: 'Choose a course of this institute' },
+      ]);
+    }
+    course = {
+      pattern: existingCourse.pattern,
+      duration: existingCourse.duration,
+    };
+  }
 
   const changes = { ...data };
+  const effectiveDob = changes.dob ?? existingStudent.dob;
+  const effectiveAdmission = changes.admissionDate ?? existingStudent.admissionDate;
+  if (effectiveDob && effectiveAdmission && effectiveAdmission < effectiveDob) {
+    throw ApiError.badRequest('admissionDate cannot be earlier than dob', [
+      { field: 'admissionDate', message: 'admissionDate cannot be earlier than dob' },
+    ]);
+  }
   if (course.pattern === COURSE_PATTERNS.YEAR) {
     changes.semester = validateSemesterForCourse(course, data.semester);
   } else {
@@ -648,9 +804,83 @@ export async function update(req, studentId, data) {
   });
 }
 // DELETE /api/v1/students/:id
-// DELETE /api/v1/students/:id
 export async function remove(req, studentId) {
-  // Verify institute scope and active student.
+  // Verify institute scope and active student (audits cross-institute probes).
+  await getActiveStudent(req, studentId);
+
+  const scope = scoped(req);
+
+  return withTransaction(async (session) => {
+    // Atomically mark deletedAt first inside the transaction to lock the Student row against concurrent writes.
+    const student = await Student.findOneAndUpdate(
+      {
+        ...scope,
+        _id: studentId,
+        deletedAt: null,
+      },
+      {
+        $set: {
+          deletedAt: new Date(),
+          deletedBy: req.user.id,
+          updatedBy: req.user.id,
+        },
+      },
+      { session, returnDocument: 'before' },
+    );
+
+    if (!student) {
+      throw ApiError.notFound('Student not found');
+    }
+
+    // Sequentially check all dependent collections within the same transaction session.
+    // If any dependent record exists (including concurrent creations), throw 409 to abort & roll back.
+    const dependencyChecks = [
+      TC.exists({ ...scope, studentId }).session(session),
+      ClearanceApplication.exists({ ...scope, studentId }).session(session),
+      ClearanceItem.exists({ ...scope, studentId }).session(session),
+      InwardDocument.exists({ ...scope, studentId }).session(session),
+      Document.exists({ ...scope, studentId }).session(session),
+      Handover.exists({ ...scope, studentId }).session(session),
+    ];
+
+    for (const check of dependencyChecks) {
+      if (await check) {
+        throw ApiError.conflict(
+          'Cannot delete student with existing TC, clearance, handover, or document records',
+        );
+      }
+    }
+
+    const oldStudent = student.toObject();
+    const deletedStudent = {
+      ...oldStudent,
+      deletedAt: new Date(),
+      deletedBy: req.user.id,
+      updatedBy: req.user.id,
+    };
+
+    // Maintain audit history in the same transaction.
+    await audit(
+      req,
+      AUDIT_ACTIONS.DELETE,
+      ENTITY,
+      student._id,
+      oldStudent,
+      deletedStudent,
+      session,
+    );
+
+    return {
+      id: student._id,
+      deletedAt: deletedStudent.deletedAt,
+      deletedBy: deletedStudent.deletedBy,
+    };
+  });
+}
+
+// Update existing student's status
+export async function updateStatus(req, studentId, status) {
+  // Audited scoped lookup so cross-institute probes log ACCESS_DENIED_RECORD.
   await getActiveStudent(req, studentId);
 
   return withTransaction(async (session) => {
@@ -664,19 +894,20 @@ export async function remove(req, studentId) {
       throw ApiError.notFound('Student not found');
     }
 
+    if (student.status === STUDENT_STATUSES.TC_ISSUED) {
+      throw ApiError.conflict('Cannot change status after a Transfer Certificate has been issued');
+    }
+
     const oldStudent = student.toObject();
 
-    // Soft delete only. Never permanently delete the document.
-    student.deletedAt = new Date();
-    student.deletedBy = req.user.id;
+    student.status = status;
     student.updatedBy = req.user.id;
 
     await student.save({ session });
 
-    // Maintain audit history in the same transaction.
     await audit(
       req,
-      AUDIT_ACTIONS.DELETE,
+      AUDIT_ACTIONS.UPDATE,
       ENTITY,
       student._id,
       oldStudent,
@@ -684,31 +915,8 @@ export async function remove(req, studentId) {
       session,
     );
 
-    return {
-      id: student._id,
-      deletedAt: student.deletedAt,
-      deletedBy: student.deletedBy,
-    };
+    return student;
   });
-}
-// Update existing student's status
-export async function updateStatus(req, studentId, status) {
-  const student = await getActiveStudent(req, studentId);
-
-  if (!student) {
-    throw ApiError.notFound('Student not found');
-  }
-
-  const oldStudent = student.toObject();
-
-  student.status = status;
-  student.updatedBy = req.user.id;
-
-  await student.save();
-
-  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, student._id, oldStudent, student.toObject());
-
-  return student;
 }
 
 // Upload or update student's photo
@@ -719,10 +927,13 @@ export async function uploadPhoto(req, studentId, uploaded) {
   }
 
   // Check student scope and prevent photo updates on deleted students.
-  await getActiveStudent(req, studentId);
+  const activeStudent = await getActiveStudent(req, studentId);
 
-  // Save new photo first.
-  const newFile = await storage.save(req, uploaded);
+  // Save new photo first with purpose & studentId metadata.
+  const newFile = await storage.save(req, uploaded, undefined, null, {
+    purpose: 'student_photo',
+    studentId: activeStudent._id,
+  });
 
   let oldPhoto = null;
   let updatedStudent;
@@ -774,9 +985,53 @@ export async function uploadPhoto(req, studentId, uploaded) {
     throw error;
   }
 
-  // Delete old photo only after the new reference and audit are committed.
-  if (oldPhoto) {
-    await storage.remove(oldPhoto);
+  // Delete old photo only after the new reference and audit are committed,
+  // and only if it is an eligible image not referenced by any other record.
+  if (oldPhoto && ['image/jpeg', 'image/png', 'image/webp'].includes(oldPhoto.mimeType)) {
+    try {
+      const scope = scoped(req);
+      const [
+        usedByStudent,
+        usedByHandover,
+        usedByTc,
+        usedByInwardBatch,
+        usedByUser,
+        usedByInstitute,
+      ] = await Promise.all([
+        Student.exists({ ...scope, photo: oldPhoto._id }),
+        Handover.exists({
+          ...scope,
+          $or: [{ receiverPhotoId: oldPhoto._id }, { signedReceiptId: oldPhoto._id }],
+        }),
+        TC.exists({
+          ...scope,
+          $or: [{ handoverPhoto: oldPhoto._id }, { receiverSignature: oldPhoto._id }],
+        }),
+        InwardBatch.exists({ ...scope, coveringLetterFileId: oldPhoto._id }),
+        User.exists({ tenantId: req.scope.tenantId, signatureImage: oldPhoto._id }),
+        Institute.exists({
+          tenantId: req.scope.tenantId,
+          $or: [
+            { logo: oldPhoto._id },
+            { sealImage: oldPhoto._id },
+            { principalSignature: oldPhoto._id },
+          ],
+        }),
+      ]);
+
+      if (
+        !usedByStudent &&
+        !usedByHandover &&
+        !usedByTc &&
+        !usedByInwardBatch &&
+        !usedByUser &&
+        !usedByInstitute
+      ) {
+        await storage.remove(oldPhoto);
+      }
+    } catch {
+      // Fail safe: never delete or return 500 if reference check or cleanup fails.
+    }
   }
 
   return updatedStudent;

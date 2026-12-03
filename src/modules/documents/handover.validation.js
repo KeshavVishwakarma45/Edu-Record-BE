@@ -1,5 +1,6 @@
 import Joi from 'joi';
 import { objectId, mobile } from '../../utils/validators.js';
+import { RECEIVER_TYPE_LIST } from '../../constants/handover.js';
 
 export const studentIdParams = Joi.object({
   studentId: objectId().required(),
@@ -15,7 +16,9 @@ export const submitHandoverSchema = Joi.object({
 
   documentIds: Joi.array().items(objectId()).min(1).unique().required(),
 
-  receiverType: Joi.string().valid('SELF').required(),
+  receiverType: Joi.string()
+    .valid(...RECEIVER_TYPE_LIST)
+    .required(),
 
   receiverName: Joi.string().trim().min(2).max(100).required(),
 

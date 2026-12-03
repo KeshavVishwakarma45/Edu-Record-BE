@@ -1,8 +1,38 @@
 import Joi from 'joi';
-import { objectId, listQuery, mobile } from '../../utils/validators.js';
-import { STUDENT_STATUS_LIST } from '../../constants/statuses.js';
+import { objectId, listQuery, mobile, dateOnly } from '../../utils/validators.js';
+import { STUDENT_STATUSES, STUDENT_STATUS_LIST } from '../../constants/statuses.js';
 import { GENDER_LIST } from '../../constants/genders.js';
 import { CATEGORY_LIST } from '../../constants/categories.js';
+
+// Manual status updates and imports cannot set or undo TC_ISSUED; only TC issue sets it.
+const MANUAL_STUDENT_STATUS_LIST = [
+  STUDENT_STATUSES.STUDYING,
+  STUDENT_STATUSES.PASSED_OUT,
+  STUDENT_STATUSES.LEFT,
+];
+
+const noFormulaPrefix = (value, helpers) => {
+  if (typeof value === 'string' && /^[=+\-@]/.test(value.trim())) {
+    return helpers.error('string.formulaPrefix');
+  }
+  return value;
+};
+
+const safeText = (min, max) => {
+  let schema = Joi.string().trim();
+  if (min > 0) schema = schema.min(min);
+  return schema
+    .max(max)
+    .custom(noFormulaPrefix)
+    .messages({ 'string.formulaPrefix': '{{#label}} cannot start with =, +, - or @' });
+};
+
+const admissionAfterDob = (value, helpers) => {
+  if (value.dob && value.admissionDate && value.admissionDate < value.dob) {
+    return helpers.message('admissionDate cannot be earlier than dob');
+  }
+  return value;
+};
 
 // Student Listing: search, sorting and filters
 export const listStudentsQuery = listQuery(
@@ -27,107 +57,111 @@ export const studentImportRowSchema = Joi.object({
   scholarNo: Joi.string().trim().min(1).max(50).required(),
   enrollmentNo: Joi.string().trim().max(50).allow('', null),
   rollNo: Joi.string().trim().max(50).allow('', null),
-  name: Joi.string().trim().min(2).max(100).required(),
-  fatherName: Joi.string().trim().min(2).max(100).required(),
-  motherName: Joi.string().trim().max(100).allow(''),
-  dob: Joi.date().iso().required(),
+  name: safeText(2, 100).required(),
+  fatherName: safeText(2, 100).required(),
+  motherName: safeText(0, 100).allow(''),
+  dob: dateOnly({ allowFuture: false }).required(),
   gender: Joi.string()
     .valid(...GENDER_LIST)
     .required(),
   category: Joi.string()
     .valid(...CATEGORY_LIST)
     .required(),
-  religion: Joi.string().trim().max(50).allow(''),
-  address: Joi.string().trim().max(500).allow(''),
+  religion: safeText(0, 50).allow(''),
+  address: safeText(0, 500).allow(''),
   mobile: mobile().allow(''),
-  admissionDate: Joi.date().iso().required(),
+  admissionDate: dateOnly().required(),
   courseShortCode: Joi.string().trim().min(1).max(50).required(),
-  branch: Joi.string().trim().max(100).allow(''),
-  batch: Joi.string().trim().max(30).allow(''),
-  previousSchool: Joi.string().trim().max(150).allow(''),
+  branch: safeText(0, 100).allow(''),
+  track: safeText(0, 100).allow('').default(''),
+  batch: safeText(0, 30).allow(''),
+  previousSchool: safeText(0, 150).allow(''),
   status: Joi.string()
-    .valid(...STUDENT_STATUS_LIST)
-    .optional(),
-}).unknown(false);
+    .valid(...MANUAL_STUDENT_STATUS_LIST)
+    .empty('')
+    .default(STUDENT_STATUSES.STUDYING),
+})
+  .custom(admissionAfterDob)
+  .unknown(false);
 
 // Student Creation: validation for adding a new student
 export const createStudentSchema = Joi.object({
-  scholarNo: Joi.string().trim().min(1).max(30).required(),
+  scholarNo: Joi.string().trim().min(1).max(50).required(),
   enrollmentNo: Joi.string().trim().max(50).empty('').default(null),
 
-  rollNo: Joi.string().trim().max(30).allow('').default(''),
-  name: Joi.string().trim().min(2).max(100).required(),
-  fatherName: Joi.string().trim().min(2).max(100).required(),
-  motherName: Joi.string().trim().max(100).allow('').default(''),
-  dob: Joi.date().iso().required(),
+  rollNo: Joi.string().trim().max(50).allow('').default(''),
+  name: safeText(2, 100).required(),
+  fatherName: safeText(2, 100).required(),
+  motherName: safeText(0, 100).allow('').default(''),
+  dob: dateOnly({ allowFuture: false }).required(),
   gender: Joi.string()
     .valid(...GENDER_LIST)
     .required(),
   category: Joi.string()
     .valid(...CATEGORY_LIST)
     .required(),
-  religion: Joi.string().trim().max(50).allow('').default(''),
-  address: Joi.string().trim().max(500).allow('').default(''),
+  religion: safeText(0, 50).allow('').default(''),
+  address: safeText(0, 500).allow('').default(''),
   mobile: mobile().allow('').default(''),
-  admissionDate: Joi.date().iso().required(),
+  admissionDate: dateOnly().required(),
   courseId: objectId().required(),
-  branch: Joi.string().trim().max(100).allow('').default(''),
-  track: Joi.string().trim().max(100).allow('').default(''),
+  branch: safeText(0, 100).allow('').default(''),
+  track: safeText(0, 100).allow('').default(''),
   semester: Joi.number().integer().min(1).max(12).allow(null).default(null),
-  batch: Joi.string().trim().max(30).allow('').default(''),
-  previousSchool: Joi.string().trim().max(150).allow('').default(''),
-  photo: objectId().allow(null).default(null),
-});
+  batch: safeText(0, 30).allow('').default(''),
+  previousSchool: safeText(0, 150).allow('').default(''),
+})
+  .custom(admissionAfterDob)
+  .unknown(false);
 
 // Student Status Update
 export const updateStudentStatusSchema = Joi.object({
   status: Joi.string()
-    .valid(...STUDENT_STATUS_LIST)
+    .valid(...MANUAL_STUDENT_STATUS_LIST)
     .required(),
-});
-// Update Student Details
+}).unknown(false);
+
 // Update Student Details
 export const updateStudentSchema = Joi.object({
-  scholarNo: Joi.string().trim().min(1).max(30),
+  scholarNo: Joi.string().trim().min(1).max(50),
 
   // No default(null): omitted fields must remain unchanged in PATCH
   enrollmentNo: Joi.string().trim().max(50).allow('', null),
 
-  rollNo: Joi.string().trim().max(30).allow(''),
+  rollNo: Joi.string().trim().max(50).allow(''),
 
-  name: Joi.string().trim().min(2).max(100),
+  name: safeText(2, 100),
 
-  fatherName: Joi.string().trim().min(2).max(100),
+  fatherName: safeText(2, 100),
 
-  motherName: Joi.string().trim().max(100).allow(''),
+  motherName: safeText(0, 100).allow(''),
 
-  dob: Joi.date().iso(),
+  dob: dateOnly({ allowFuture: false }),
 
   gender: Joi.string().valid(...GENDER_LIST),
 
   category: Joi.string().valid(...CATEGORY_LIST),
 
-  religion: Joi.string().trim().max(50).allow(''),
+  religion: safeText(0, 50).allow(''),
 
-  address: Joi.string().trim().max(500).allow(''),
+  address: safeText(0, 500).allow(''),
 
   mobile: mobile().allow(''),
 
-  admissionDate: Joi.date().iso(),
+  admissionDate: dateOnly(),
 
   courseId: objectId(),
 
-  branch: Joi.string().trim().max(100).allow(''),
+  branch: safeText(0, 100).allow(''),
 
-  track: Joi.string().trim().max(100).allow(''),
+  track: safeText(0, 100).allow(''),
 
   semester: Joi.number().integer().min(1).max(12).allow(null),
 
-  batch: Joi.string().trim().max(30).allow(''),
+  batch: safeText(0, 30).allow(''),
 
-  previousSchool: Joi.string().trim().max(150).allow(''),
-
-  status: Joi.string().valid(...STUDENT_STATUS_LIST),
+  previousSchool: safeText(0, 150).allow(''),
 })
   .min(1)
+  .custom(admissionAfterDob)
   .unknown(false);

@@ -2,6 +2,12 @@ import mongoose from 'mongoose';
 
 import { tenantGuard } from '../../utils/tenantGuard.js';
 import { actorFields } from '../../utils/actorFields.js';
+import {
+  RECEIVER_TYPES,
+  RECEIVER_TYPE_LIST,
+  HANDOVER_STATUSES,
+  HANDOVER_STATUS_LIST,
+} from '../../constants/handover.js';
 
 const { ObjectId } = mongoose.Schema.Types;
 
@@ -29,7 +35,7 @@ const handoverSchema = new mongoose.Schema(
       type: [
         {
           type: ObjectId,
-          ref: 'Document',
+          ref: 'InwardDocument',
         },
       ],
       required: true,
@@ -47,9 +53,9 @@ const handoverSchema = new mongoose.Schema(
 
     receiverType: {
       type: String,
-      enum: ['SELF'],
+      enum: RECEIVER_TYPE_LIST,
       required: true,
-      default: 'SELF',
+      default: RECEIVER_TYPES.SELF,
     },
 
     receiverName: {
@@ -90,8 +96,8 @@ const handoverSchema = new mongoose.Schema(
 
     status: {
       type: String,
-      enum: ['Completed'],
-      default: 'Completed',
+      enum: HANDOVER_STATUS_LIST,
+      default: HANDOVER_STATUSES.COMPLETED,
       required: true,
     },
   },

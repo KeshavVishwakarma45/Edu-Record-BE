@@ -18,7 +18,7 @@ function absolutePath(storageKey) {
 
 // Save an uploaded file (from middleware/upload.js, so req.file.buffer) and record it.
 // Returns the File document; store its _id on your record (e.g. student.photo = file._id).
-export async function save(req, uploaded, session, instituteIdOverride = null) {
+export async function save(req, uploaded, session, instituteIdOverride = null, metadata = {}) {
   const { tenantId, instituteId: scopedInstituteId } = req.scope;
   const instituteId = instituteIdOverride || scopedInstituteId;
 
@@ -41,6 +41,8 @@ export async function save(req, uploaded, session, instituteIdOverride = null) {
           originalName: uploaded.originalname || '',
           mimeType: uploaded.mimetype,
           size: uploaded.size,
+          ...(metadata.purpose ? { purpose: metadata.purpose } : {}),
+          ...(metadata.studentId ? { studentId: metadata.studentId } : {}),
           createdBy: req.user.id,
         },
       ],

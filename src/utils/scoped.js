@@ -16,7 +16,7 @@ export function scoped(req) {
   if (req.scope.allInstitutes) {
     const filter = req.query?.instituteId;
     return mongoose.isValidObjectId(filter)
-      ? { tenantId: req.scope.tenantId, instituteId: filter }
+      ? { tenantId: req.scope.tenantId, instituteId: new mongoose.Types.ObjectId(String(filter)) }
       : { tenantId: req.scope.tenantId };
   }
   return { tenantId: req.scope.tenantId, instituteId: req.scope.instituteId };

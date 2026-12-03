@@ -24,6 +24,31 @@ export const mobile = () =>
     .pattern(/^[6-9]\d{9}$/)
     .messages({ 'string.pattern.base': 'Enter a 10-digit mobile number' });
 
+// Calendar date only (YYYY-MM-DD), stored as midnight UTC
+export const dateOnly = ({ allowFuture = true } = {}) =>
+  Joi.string()
+    .trim()
+    .pattern(/^\d{4}-\d{2}-\d{2}$/)
+    .custom((value, helpers) => {
+      const date = new Date(`${value}T00:00:00.000Z`);
+      if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+        return helpers.error('date.invalid');
+      }
+      if (!allowFuture) {
+        const todayUtc = new Date();
+        todayUtc.setUTCHours(23, 59, 59, 999);
+        if (date > todayUtc) {
+          return helpers.error('date.max');
+        }
+      }
+      return date;
+    })
+    .messages({
+      'string.pattern.base': '{{#label}} must be in YYYY-MM-DD format',
+      'date.invalid': '{{#label}} must be a valid calendar date',
+      'date.max': '{{#label}} cannot be in the future',
+    });
+
 // For routes like /courses/:id
 export const idParams = Joi.object({ id: objectId().required() });
 

@@ -2,7 +2,7 @@
 // Used by every list service so paging and search behave the same in every module.
 
 // Escape the user's text so "B.Com" searches for a dot, not "any character"
-const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export const escapeRegex = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // searchFilter('bca', ['name', 'shortCode']) -> { $or: [{ name: /bca/i }, { shortCode: /bca/i }] }
 export function searchFilter(search, fields) {
