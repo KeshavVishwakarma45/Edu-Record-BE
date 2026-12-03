@@ -184,7 +184,6 @@ describe('Inward batch and document workflow', () => {
 
     createdBatchId = res.body.data._id;
 
-    // Verify InwardDocument rows were generated for both students
     const docs = await InwardDocument.find({
       tenantId: world.tenantId,
       batchId: createdBatchId,
@@ -192,6 +191,41 @@ describe('Inward batch and document workflow', () => {
 
     expect(docs.length).toBe(2);
     expect(docs.every((d) => d.status === DOCUMENT_STATUSES.EXPECTED)).toBe(true);
+  });
+
+  test('GET /inward-batches returns batch listing', async () => {
+    const res = await request(app).get('/api/v1/inward-batches').set(ssismHeaders);
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    expect(Array.isArray(res.body.data)).toBe(true);
+    expect(res.body.data.length).toBeGreaterThan(0);
+
+    const batch = res.body.data.find((item) => item._id === createdBatchId);
+
+    expect(batch).toBeDefined();
+    expect(batch.referenceNumber).toBe('REF-FLOW-001');
+    expect(batch.universityId.name).toBeDefined();
+    expect(batch.universityId.shortCode).toBeDefined();
+
+    expect(res.body.meta.total).toBeGreaterThan(0);
+  });
+
+  test('GET /inward-batches/:id returns batch details', async () => {
+    const res = await request(app)
+      .get(`/api/v1/inward-batches/${createdBatchId}`)
+      .set(ssismHeaders);
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    expect(res.body.data._id).toBe(createdBatchId);
+    expect(res.body.data.referenceNumber).toBe('REF-FLOW-001');
+    expect(res.body.data.documentType).toBe('Marksheet');
+
+    expect(res.body.data.universityId.name).toBeDefined();
+    expect(res.body.data.universityId.shortCode).toBeDefined();
   });
 
   test('GET /:id/students returns expected students with populated student data', async () => {
@@ -237,6 +271,71 @@ describe('Inward batch and document workflow', () => {
     expect(res.body.success).toBe(false);
   });
 
+  test('PATCH /:id/receipts/:receiptId updates a received receipt', async () => {
+    const receipt = await InwardDocument.findOne({
+      tenantId: world.tenantId,
+      batchId: createdBatchId,
+      studentId: studentA._id,
+    });
+
+    expect(receipt).not.toBeNull();
+
+    const res = await request(app)
+      .patch(`/api/v1/inward-batches/${createdBatchId}/receipts/${receipt._id}`)
+      .set(ssismHeaders)
+      .send({
+        documentSerialNo: 'SN-UPDATED-001',
+        storageLocation: {
+          almirah: 'ALM-02',
+          fileNo: 'F-15',
+        },
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    const updated = await InwardDocument.findOne({
+      tenantId: world.tenantId,
+      _id: receipt._id,
+    }).lean();
+
+    expect(updated.documentSerialNo).toBe('SN-UPDATED-001');
+    expect(updated.storageLocation.almirah).toBe('ALM-02');
+    expect(updated.storageLocation.fileNo).toBe('F-15');
+  });
+
+  test('PATCH /:id/receipts/:receiptId rejects an empty body', async () => {
+    const receipt = await InwardDocument.findOne({
+      tenantId: world.tenantId,
+      batchId: createdBatchId,
+      studentId: studentA._id,
+    });
+
+    const res = await request(app)
+      .patch(`/api/v1/inward-batches/${createdBatchId}/receipts/${receipt._id}`)
+      .set(ssismHeaders)
+      .send({});
+
+    expect(res.status).toBe(400);
+  });
+
+  test('PATCH /:id/receipts/:receiptId rejects a document that is not received', async () => {
+    const missingDoc = await InwardDocument.findOne({
+      tenantId: world.tenantId,
+      batchId: createdBatchId,
+      studentId: studentB._id,
+    });
+
+    const res = await request(app)
+      .patch(`/api/v1/inward-batches/${createdBatchId}/receipts/${missingDoc._id}`)
+      .set(ssismHeaders)
+      .send({
+        documentSerialNo: 'SHOULD-NOT-UPDATE',
+      });
+
+    expect(res.status).toBe(409);
+  });
+
   test('POST /:id/missing marks expected document as Not received (INW-4, SEC-19)', async () => {
     const res = await request(app)
       .post(`/api/v1/inward-batches/${createdBatchId}/missing`)
@@ -266,6 +365,32 @@ describe('Inward batch and document workflow', () => {
     expect(res.status).toBe(409);
   });
 
+  test('GET /api/v1/inward-pending lists pending documents with populated student and batch', async () => {
+    const res = await request(app).get('/api/v1/inward-pending').set(ssismHeaders);
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(Array.isArray(res.body.data)).toBe(true);
+
+    const pendingDoc = res.body.data.find(
+      (doc) => String(doc.studentId?._id) === String(studentB._id),
+    );
+
+    expect(pendingDoc).toBeDefined();
+    expect(pendingDoc.status).toBe(DOCUMENT_STATUSES.NOT_RECEIVED);
+    expect(pendingDoc.missingDetails.reason).toBe('ABSENT');
+    expect(pendingDoc.studentId).toMatchObject({
+      _id: String(studentB._id),
+      scholarNo: studentB.scholarNo,
+      name: studentB.name,
+    });
+    expect(pendingDoc.batchId).toMatchObject({
+      _id: String(createdBatchId),
+      examTerm: 'Semester 1',
+      documentType: 'Marksheet',
+    });
+  });
+
   test('GET /:id/counts returns aggregate status counts (INW-7)', async () => {
     const res = await request(app)
       .get(`/api/v1/inward-batches/${createdBatchId}/counts`)
@@ -290,6 +415,78 @@ describe('Inward batch and document workflow', () => {
     expect(res.body.success).toBe(true);
     expect(res.body.data.rows.length).toBe(1);
     expect(res.body.data.rows[0].missingDetails.reason).toBe('ABSENT');
+  });
+
+  test('PATCH /:id/missing/:missingId updates missing document details', async () => {
+    const missingDoc = await InwardDocument.findOne({
+      tenantId: world.tenantId,
+      batchId: createdBatchId,
+      studentId: studentB._id,
+    });
+
+    const res = await request(app)
+      .patch(`/api/v1/inward-batches/${createdBatchId}/missing/${missingDoc._id}`)
+      .set(ssismHeaders)
+      .send({
+        reason: 'NOT_PRINTED',
+        followUpDate: '2026-12-20',
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    const updated = await InwardDocument.findOne({
+      tenantId: world.tenantId,
+      _id: missingDoc._id,
+    }).lean();
+
+    expect(updated.status).toBe(DOCUMENT_STATUSES.NOT_RECEIVED);
+    expect(updated.missingDetails.reason).toBe('NOT_PRINTED');
+  });
+
+  test('POST /:newBatchId/missing/:missingId/receive receives a previously missing document', async () => {
+    const missingDoc = await InwardDocument.findOne({
+      tenantId: world.tenantId,
+      batchId: createdBatchId,
+      studentId: studentB._id,
+    });
+
+    const newBatchRes = await request(app)
+      .post('/api/v1/inward-batches')
+      .set(ssismHeaders)
+      .send(
+        validBatch({
+          referenceNumber: 'REF-FLOW-002',
+        }),
+      );
+
+    expect(newBatchRes.status).toBe(201);
+
+    const newBatchId = newBatchRes.body.data._id;
+
+    const res = await request(app)
+      .post(`/api/v1/inward-batches/${newBatchId}/missing/${missingDoc._id}/receive`)
+      .set(ssismHeaders)
+      .send({
+        documentSerialNo: 'SN-RECOVERED-001',
+        storageLocation: {
+          almirah: 'ALM-03',
+          fileNo: 'F-20',
+        },
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.status).toBe(DOCUMENT_STATUSES.IN_CUSTODY);
+
+    const updated = await InwardDocument.findOne({
+      tenantId: world.tenantId,
+      _id: missingDoc._id,
+    }).lean();
+
+    expect(updated.status).toBe(DOCUMENT_STATUSES.IN_CUSTODY);
+    expect(String(updated.receivedInBatchId)).toBe(String(newBatchId));
+    expect(updated.documentSerialNo).toBe('SN-RECOVERED-001');
   });
 
   test('cross-institute isolation: SSEC cannot access SSISM inward batch', async () => {
