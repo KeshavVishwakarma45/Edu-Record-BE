@@ -6,22 +6,13 @@ import { Course } from '../courses/course.model.js';
 import { University } from '../institutes/university.model.js';
 
 import { scoped } from '../../utils/scoped.js';
-import { findScopedOr404 } from '../../utils/findScoped.js';
-import { ApiError } from '../../utils/ApiError.js';
-import { audit } from '../../utils/audit.js';
-import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
+import { escapeRegex } from '../../utils/listQuery.js';
 import { DOCUMENT_STATUSES } from '../../constants/statuses.js';
-
-const ENTITY = 'inward document';
 
 function scopedLookupMatch(alias, scope) {
   return Object.fromEntries(
     Object.entries(scope).map(([key, value]) => [`${alias}.${key}`, value]),
   );
-}
-
-function escapeRegex(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 // API 1: GET not-received documents
@@ -30,16 +21,48 @@ export async function getNotReceivedDocuments(req) {
 
   const scope = scoped(req);
 
+  const initialMatch = {
+    ...scope,
+    status: DOCUMENT_STATUSES.NOT_RECEIVED,
+  };
+
+  // RPT-3: Filter by documentType before $lookup stages.
+  if (documentType) {
+    initialMatch.documentType = documentType;
+  }
+
+  const batchMatch = scopedLookupMatch('batch', scope);
+
+  if (courseId) {
+    batchMatch['batch.courseId'] = new mongoose.Types.ObjectId(courseId);
+  }
+
+  // RPT-5: Build Asia/Kolkata (+05:30) day boundaries from validated YYYY-MM-DD dates.
+  const receivedDateFilter = {};
+
+  if (fromDate) {
+    const fromStr =
+      fromDate instanceof Date
+        ? fromDate.toISOString().slice(0, 10)
+        : String(fromDate).slice(0, 10);
+    receivedDateFilter.$gte = new Date(`${fromStr}T00:00:00.000+05:30`);
+  }
+
+  if (toDate) {
+    const toStr =
+      toDate instanceof Date ? toDate.toISOString().slice(0, 10) : String(toDate).slice(0, 10);
+    receivedDateFilter.$lte = new Date(`${toStr}T23:59:59.999+05:30`);
+  }
+
+  if (Object.keys(receivedDateFilter).length) {
+    batchMatch['batch.receivedDate'] = receivedDateFilter;
+  }
+
   const pipeline = [
     // Every aggregation must start with tenant-scoped match.
-    {
-      $match: {
-        ...scope,
-        status: DOCUMENT_STATUSES.NOT_RECEIVED,
-      },
-    },
+    { $match: initialMatch },
 
-    // Join inward batch.
+    // Join inward batch and apply batch-level filters early (before other lookups).
     {
       $lookup: {
         from: InwardBatch.collection.name,
@@ -49,7 +72,7 @@ export async function getNotReceivedDocuments(req) {
       },
     },
     { $unwind: '$batch' },
-    { $match: scopedLookupMatch('batch', scope) },
+    { $match: batchMatch },
 
     // Join student.
     {
@@ -61,7 +84,7 @@ export async function getNotReceivedDocuments(req) {
       },
     },
     { $unwind: '$student' },
-    { $match: scopedLookupMatch('student', scope) },
+    { $match: { ...scopedLookupMatch('student', scope), 'student.deletedAt': null } },
 
     // Join course.
     {
@@ -92,43 +115,6 @@ export async function getNotReceivedDocuments(req) {
       },
     },
   ];
-
-  // Filter by course.
-  if (courseId) {
-    pipeline.push({
-      $match: {
-        'batch.courseId': new mongoose.Types.ObjectId(courseId),
-      },
-    });
-  }
-
-  // Filter by document type.
-  if (documentType) {
-    pipeline.push({
-      $match: { documentType },
-    });
-  }
-
-  // Filter by inward batch received date.
-  const receivedDateFilter = {};
-
-  if (fromDate) {
-    receivedDateFilter.$gte = fromDate;
-  }
-
-  if (toDate) {
-    const endDate = new Date(toDate);
-    endDate.setUTCHours(23, 59, 59, 999);
-    receivedDateFilter.$lte = endDate;
-  }
-
-  if (Object.keys(receivedDateFilter).length) {
-    pipeline.push({
-      $match: {
-        'batch.receivedDate': receivedDateFilter,
-      },
-    });
-  }
 
   // Search student, course, university and batch information.
   if (search) {
@@ -237,39 +223,4 @@ export async function getNotReceivedDocuments(req) {
       total,
     },
   };
-}
-
-// API 2: PATCH follow-up details
-export async function updateFollowUp(req, documentId, changes) {
-  const document = await findScopedOr404(req, InwardDocument, documentId, ENTITY);
-
-  if (document.status !== DOCUMENT_STATUSES.NOT_RECEIVED) {
-    throw ApiError.conflict('Follow-up details can only be updated for Not received documents');
-  }
-
-  const before = document.toObject();
-
-  if (!document.missingDetails) {
-    document.missingDetails = {};
-  }
-
-  // Update reason independently.
-  if (changes.reason !== undefined) {
-    document.missingDetails.reason = changes.reason;
-
-    document.missingDetails.otherReason = changes.reason === 'OTHER' ? changes.otherReason : '';
-  }
-
-  // Update follow-up date independently.
-  if (changes.followUpDate !== undefined) {
-    document.missingDetails.followUpDate = changes.followUpDate;
-  }
-
-  document.updatedBy = req.user.id;
-
-  await document.save();
-
-  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, document._id, before, document);
-
-  return document;
 }

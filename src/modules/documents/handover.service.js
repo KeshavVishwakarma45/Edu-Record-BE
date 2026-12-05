@@ -1,8 +1,10 @@
 import { Student } from '../students/student.model.js';
+import { InwardDocument } from '../inward/inward.model.js';
 import { Document } from './document.model.js';
 
 import { ApiError } from '../../utils/ApiError.js';
 import { scoped } from '../../utils/scoped.js';
+import { findScopedOr404 } from '../../utils/findScoped.js';
 
 import { DOCUMENT_STATUSES } from '../../constants/statuses.js';
 import { save } from '../../utils/storage.js';
@@ -17,137 +19,152 @@ import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { User } from '../users/user.model.js';
 
 import { searchFilter, pageOptions } from '../../utils/listQuery.js';
+
+function formatIstDateTime(date) {
+  const handoverDate = new Intl.DateTimeFormat('en-CA', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    timeZone: 'Asia/Kolkata',
+  }).format(date);
+
+  const handoverTime = new Intl.DateTimeFormat('en-GB', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Kolkata',
+  }).format(date);
+
+  return { handoverDate, handoverTime };
+}
+
+function formatDocumentName(doc) {
+  if (!doc) return null;
+  const term = doc.batchId?.examTerm;
+  return term ? `${doc.documentType} (${term})` : doc.documentType;
+}
+
 export async function listStudentDocuments(req, studentId) {
   const filter = scoped(req);
 
-  // Check whether student belongs to selected institute
-  const student = await Student.findOne({
-    ...filter,
-    _id: studentId,
-  })
-    .select('_id')
-    .lean();
+  const student = await findScopedOr404(req, Student, studentId, 'student');
 
-  if (!student) {
-    throw ApiError.notFound('Student not found');
-  }
-
-  // Fetch all documents belonging to this student
-  const documents = await Document.find({
+  // Fetch all inward documents belonging to this student
+  const documents = await InwardDocument.find({
     ...filter,
     studentId: student._id,
   })
-    .select('_id documentName documentType documentNumber issueDate status')
-    .sort({ documentName: 1, _id: 1 })
+    .populate({
+      path: 'batchId',
+      select: 'examTerm receivedDate',
+      match: { tenantId: req.scope.tenantId },
+    })
+    .select('_id documentType documentSerialNo custodyDate batchId status')
+    .sort({ documentType: 1, _id: 1 })
     .lean();
 
   return {
-    documents: documents.map((document) => ({
-      documentId: String(document._id),
-      documentName: document.documentName,
-      documentType: document.documentType,
-      documentNumber: document.documentNumber || null,
-      issueDate: document.issueDate ? document.issueDate.toISOString().slice(0, 10) : null,
-      status: document.status,
-      isEligibleForHandover: document.status === DOCUMENT_STATUSES.IN_CUSTODY,
-    })),
+    documents: documents.map((document) => {
+      const issueDate = document.custodyDate ?? document.batchId?.receivedDate ?? null;
+      return {
+        documentId: String(document._id),
+        documentName: formatDocumentName(document),
+        documentType: document.documentType,
+        documentNumber: document.documentSerialNo || null,
+        issueDate: issueDate ? new Date(issueDate).toISOString().slice(0, 10) : null,
+        status: document.status,
+        isEligibleForHandover: document.status === DOCUMENT_STATUSES.IN_CUSTODY,
+      };
+    }),
   };
 }
+const FILE_PURPOSES = Object.freeze({
+  PHOTO: 'handover_photo',
+  SIGNATURE: 'handover_signature',
+});
+
+async function uploadProofFile(req, studentId, purpose) {
+  const student = await findScopedOr404(req, Student, studentId, 'student');
+
+  const file = await save(req, req.file, undefined, null, {
+    purpose,
+    studentId: student._id,
+  });
+  await audit(req, AUDIT_ACTIONS.CREATE, 'file', file._id, null, file);
+
+  return {
+    fileId: String(file._id),
+    fileUrl: `/api/v1/files/${file._id}`,
+    uploadedAt: file.createdAt.toISOString(),
+  };
+}
+
 export async function uploadSignature(req, studentId) {
-  // Verify student belongs to selected institute
-  const student = await Student.findOne({
-    ...scoped(req),
-    _id: studentId,
-  })
-    .select('_id')
-    .lean();
-
-  if (!student) {
-    throw ApiError.notFound('Student not found');
-  }
-
-  // Save uploaded signature or receipt
-  const file = await save(req, req.file);
-
-  return {
-    fileId: String(file._id),
-    fileUrl: `/api/v1/files/${file._id}`,
-    uploadedAt: file.createdAt.toISOString(),
-  };
+  return uploadProofFile(req, studentId, FILE_PURPOSES.SIGNATURE);
 }
+
 export async function uploadReceiverPhoto(req, studentId) {
-  // Verify student belongs to selected institute
-  const student = await Student.findOne({
-    ...scoped(req),
-    _id: studentId,
-  })
-    .select('_id')
-    .lean();
-
-  if (!student) {
-    throw ApiError.notFound('Student not found');
-  }
-
-  // Save receiver photo
-  const file = await save(req, req.file);
-
-  return {
-    fileId: String(file._id),
-    fileUrl: `/api/v1/files/${file._id}`,
-    uploadedAt: file.createdAt.toISOString(),
-  };
+  return uploadProofFile(req, studentId, FILE_PURPOSES.PHOTO);
 }
 export async function submitHandover(req, data) {
   const filter = scoped(req);
 
+  if (String(data.receiverPhotoId) === String(data.signedReceiptId)) {
+    throw ApiError.badRequest('Receiver photo and signed receipt must be different files');
+  }
+
+  // Audited scoped lookup so cross-institute studentId probes log ACCESS_DENIED_RECORD.
+  const student = await findScopedOr404(req, Student, data.studentId, 'student');
+
   return withTransaction(async (session) => {
-    // 1. Verify student
-    const student = await Student.findOne({
-      ...filter,
-      _id: data.studentId,
-    })
-      .select('_id')
-      .session(session)
-      .lean();
-
-    if (!student) {
-      throw ApiError.notFound('Student not found');
-    }
-
-    // 2. Verify receiver photo belongs to this institute
+    // 1. Verify proof files belong to this institute, student, and purpose
     const photo = await File.findOne({
       ...filter,
       _id: data.receiverPhotoId,
+      purpose: FILE_PURPOSES.PHOTO,
+      studentId: student._id,
       mimeType: {
         $in: ['image/jpeg', 'image/png'],
       },
     })
-      .select('_id')
+      .select('_id usedByHandoverId')
       .session(session)
       .lean();
 
     if (!photo) {
-      throw ApiError.badRequest('Receiver photo is invalid or does not belong to this institute');
+      throw ApiError.badRequest(
+        'Receiver photo is invalid or does not belong to this student and institute',
+      );
     }
 
-    // 3. Verify signed receipt belongs to this institute
     const receipt = await File.findOne({
       ...filter,
       _id: data.signedReceiptId,
+      purpose: FILE_PURPOSES.SIGNATURE,
+      studentId: student._id,
       mimeType: {
         $in: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'],
       },
     })
-      .select('_id')
+      .select('_id usedByHandoverId')
       .session(session)
       .lean();
 
     if (!receipt) {
-      throw ApiError.badRequest('Signed receipt is invalid or does not belong to this institute');
+      throw ApiError.badRequest(
+        'Signed receipt is invalid or does not belong to this student and institute',
+      );
     }
 
-    // 4. Verify all selected documents
-    const documents = await Document.find({
+    if (photo.usedByHandoverId || receipt.usedByHandoverId) {
+      throw ApiError.conflict(
+        'Receiver photo or signed receipt has already been used in another handover',
+      );
+    }
+
+    // 3. Verify all selected inward documents are in custody
+    const documents = await InwardDocument.find({
       ...filter,
       studentId: student._id,
       _id: { $in: data.documentIds },
@@ -163,10 +180,10 @@ export async function submitHandover(req, data) {
       );
     }
 
-    // 5. Generate handover timestamp on backend
+    // 4. Generate handover timestamp on backend
     const handoverAt = new Date();
 
-    // 6. Create handover record
+    // 5. Create handover record
     const [handover] = await Handover.create(
       [
         {
@@ -181,8 +198,45 @@ export async function submitHandover(req, data) {
       { session, ordered: true },
     );
 
-    // 7. Automatically change document status to Issued
-    const updateResult = await Document.updateMany(
+    // 6. Atomically claim both proof files sequentially on the transaction session.
+    const claimedPhoto = await File.findOneAndUpdate(
+      {
+        ...filter,
+        _id: data.receiverPhotoId,
+        purpose: FILE_PURPOSES.PHOTO,
+        studentId: student._id,
+        usedByHandoverId: null,
+      },
+      { $set: { usedByHandoverId: handover._id } },
+      { session, returnDocument: 'after' },
+    );
+
+    if (!claimedPhoto) {
+      throw ApiError.conflict(
+        'Receiver photo or signed receipt has already been used in another handover',
+      );
+    }
+
+    const claimedReceipt = await File.findOneAndUpdate(
+      {
+        ...filter,
+        _id: data.signedReceiptId,
+        purpose: FILE_PURPOSES.SIGNATURE,
+        studentId: student._id,
+        usedByHandoverId: null,
+      },
+      { $set: { usedByHandoverId: handover._id } },
+      { session, returnDocument: 'after' },
+    );
+
+    if (!claimedReceipt) {
+      throw ApiError.conflict(
+        'Receiver photo or signed receipt has already been used in another handover',
+      );
+    }
+
+    // 8. Automatically change document status to Issued
+    const updateResult = await InwardDocument.updateMany(
       {
         ...filter,
         studentId: student._id,
@@ -210,6 +264,7 @@ export async function submitHandover(req, data) {
 
     // 9. Prepare frontend response
     const timestamp = handoverAt.toISOString();
+    const { handoverDate, handoverTime } = formatIstDateTime(handoverAt);
 
     return {
       handoverId: String(handover._id),
@@ -218,8 +273,8 @@ export async function submitHandover(req, data) {
       receiverName: handover.receiverName,
       receiverType: handover.receiverType,
       handoverAt: timestamp,
-      handoverDate: timestamp.slice(0, 10),
-      handoverTime: timestamp.slice(11, 19),
+      handoverDate,
+      handoverTime,
       status: handover.status,
       message: 'Handover completed successfully',
     };
@@ -235,17 +290,21 @@ export async function listHandoverHistory(req) {
     filter.studentId = studentId;
   }
 
-  // Filter by date range
+  // Filter by date range in IST (Asia/Kolkata)
   const dateFilter = {};
 
   if (fromDate) {
-    dateFilter.$gte = new Date(fromDate);
+    const fromStr =
+      fromDate instanceof Date
+        ? fromDate.toISOString().slice(0, 10)
+        : String(fromDate).slice(0, 10);
+    dateFilter.$gte = new Date(`${fromStr}T00:00:00.000+05:30`);
   }
 
   if (toDate) {
-    const endDate = new Date(toDate);
-    endDate.setUTCHours(23, 59, 59, 999);
-    dateFilter.$lte = endDate;
+    const toStr =
+      toDate instanceof Date ? toDate.toISOString().slice(0, 10) : String(toDate).slice(0, 10);
+    dateFilter.$lte = new Date(`${toStr}T23:59:59.999+05:30`);
   }
 
   if (Object.keys(dateFilter).length > 0) {
@@ -295,7 +354,7 @@ export async function listHandoverHistory(req) {
   const staffIds = [...new Set(handovers.map((item) => String(item.issuedBy)))];
 
   // Fetch related information
-  const [students, documents, staff] = await Promise.all([
+  const [students, documents, legacyDocuments, staff] = await Promise.all([
     Student.find({
       ...scoped(req),
       _id: { $in: studentIds },
@@ -303,6 +362,19 @@ export async function listHandoverHistory(req) {
       .select('name enrollmentNo')
       .lean(),
 
+    InwardDocument.find({
+      ...scoped(req),
+      _id: { $in: documentIds },
+    })
+      .populate({
+        path: 'batchId',
+        select: 'examTerm',
+        match: { tenantId: req.scope.tenantId },
+      })
+      .select('documentType batchId')
+      .lean(),
+
+    // Old handover rows may still reference the retired Document collection.
     Document.find({
       ...scoped(req),
       _id: { $in: documentIds },
@@ -312,6 +384,21 @@ export async function listHandoverHistory(req) {
 
     User.find({
       tenantId: req.scope.tenantId,
+      ...(req.scope.allInstitutes
+        ? {}
+        : {
+            $or: [
+              { isSuperAdmin: true },
+              {
+                access: {
+                  $elemMatch: {
+                    ownerType: req.scope.ownerType,
+                    ownerId: req.scope.ownerId,
+                  },
+                },
+              },
+            ],
+          }),
       _id: { $in: staffIds },
     })
       .select('name')
@@ -320,7 +407,10 @@ export async function listHandoverHistory(req) {
 
   const studentMap = new Map(students.map((item) => [String(item._id), item]));
 
-  const documentMap = new Map(documents.map((item) => [String(item._id), item]));
+  const documentMap = new Map([
+    ...legacyDocuments.map((item) => [String(item._id), { documentName: item.documentName }]),
+    ...documents.map((item) => [String(item._id), { documentName: formatDocumentName(item) }]),
+  ]);
 
   const staffMap = new Map(staff.map((item) => [String(item._id), item]));
 
@@ -330,6 +420,7 @@ export async function listHandoverHistory(req) {
     const issuer = staffMap.get(String(handover.issuedBy));
 
     const timestamp = handover.handoverAt.toISOString();
+    const { handoverDate, handoverTime } = formatIstDateTime(handover.handoverAt);
 
     return {
       handoverId: String(handover._id),
@@ -349,8 +440,8 @@ export async function listHandoverHistory(req) {
       issuingStaffName: issuer?.name ?? null,
 
       handoverAt: timestamp,
-      handoverDate: timestamp.slice(0, 10),
-      handoverTime: timestamp.slice(11, 19),
+      handoverDate,
+      handoverTime,
 
       status: handover.status,
     };

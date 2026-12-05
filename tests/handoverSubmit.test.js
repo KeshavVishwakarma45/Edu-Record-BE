@@ -3,7 +3,7 @@ import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { jest } from '@jest/globals';
 import { Student } from '../src/modules/students/student.model.js';
-import { Document } from '../src/modules/documents/document.model.js';
+import { InwardBatch, InwardDocument } from '../src/modules/inward/inward.model.js';
 import { Handover } from '../src/modules/documents/handover.model.js';
 import { AuditLog } from '../src/modules/audit/auditLog.model.js';
 
@@ -24,6 +24,7 @@ let student;
 let headers;
 let photoFile;
 let receiptFile;
+const uploadedProofFiles = [];
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
@@ -34,15 +35,29 @@ const scope = () => ({
 });
 
 async function createDocuments(statuses, prefix) {
-  return Document.create(
-    statuses.map((status, index) => ({
-      ...scope(),
-      studentId: student._id,
-      courseId: world.courses.SSISM._id,
-      documentName: `${prefix} ${index + 1}`,
-      documentType: 'Original',
-      status,
-    })),
+  return Promise.all(
+    statuses.map(async (status, index) => {
+      const documentType = index === 0 ? 'Marksheet' : 'Provisional';
+      const batch = await InwardBatch.create({
+        ...scope(),
+        universityId: world.affiliations.SSISM.universityId,
+        courseId: world.courses.SSISM._id,
+        examTerm: 'Annual',
+        examSession: { month: 5, year: 2026 },
+        documentType,
+        receivedDate: new Date('2026-05-01'),
+        receivedBy: world.users.ssismAdmin._id,
+      });
+
+      return InwardDocument.create({
+        ...scope(),
+        batchId: batch._id,
+        studentId: student._id,
+        documentType,
+        documentSerialNo: `${prefix}-${index + 1}`,
+        status,
+      });
+    }),
   );
 }
 
@@ -80,31 +95,44 @@ beforeAll(async () => {
   });
 
   headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
+});
 
+beforeEach(async () => {
   const fakeReq = {
     scope: scope(),
     user: { id: world.users.ssismAdmin._id },
   };
 
-  photoFile = await save(fakeReq, {
-    buffer: PNG,
-    mimetype: 'image/png',
-    size: PNG.length,
-    originalname: 'receiver.png',
-  });
+  photoFile = await save(
+    fakeReq,
+    {
+      buffer: PNG,
+      mimetype: 'image/png',
+      size: PNG.length,
+      originalname: 'receiver.png',
+    },
+    undefined,
+    null,
+    { purpose: 'handover_photo', studentId: student._id },
+  );
 
-  receiptFile = await save(fakeReq, {
-    buffer: PDF,
-    mimetype: 'application/pdf',
-    size: PDF.length,
-    originalname: 'signed-receipt.pdf',
-  });
+  receiptFile = await save(
+    fakeReq,
+    {
+      buffer: PDF,
+      mimetype: 'application/pdf',
+      size: PDF.length,
+      originalname: 'signed-receipt.pdf',
+    },
+    undefined,
+    null,
+    { purpose: 'handover_signature', studentId: student._id },
+  );
+  uploadedProofFiles.push(photoFile, receiptFile);
 });
 
 afterAll(async () => {
-  if (photoFile) await remove(photoFile);
-  if (receiptFile) await remove(receiptFile);
-
+  for (const file of uploadedProofFiles) await remove(file);
   await stopDb();
 });
 
@@ -136,7 +164,7 @@ test('submits handover for multiple documents successfully', async () => {
   expect(String(handover.issuedBy)).toBe(String(world.users.ssismAdmin._id));
   expect(handover.handoverAt).toBeInstanceOf(Date);
 
-  const updatedDocuments = await Document.find({
+  const updatedDocuments = await InwardDocument.find({
     ...scope(),
     _id: { $in: documents.map((document) => document._id) },
   }).lean();
@@ -203,13 +231,17 @@ test('rejects a handover containing a document that is not in custody', async ()
 
   expect(afterCount).toBe(beforeCount);
 
-  const unchangedDocuments = await Document.find({
+  const unchangedDocuments = await InwardDocument.find({
     ...scope(),
     _id: { $in: documents.map((document) => document._id) },
   }).lean();
 
-  expect(unchangedDocuments[0].status).toBe(DOCUMENT_STATUSES.IN_CUSTODY);
-  expect(unchangedDocuments[1].status).toBe(DOCUMENT_STATUSES.EXPECTED);
+  const documentsById = new Map(
+    unchangedDocuments.map((document) => [String(document._id), document]),
+  );
+
+  expect(documentsById.get(String(documents[0]._id)).status).toBe(DOCUMENT_STATUSES.IN_CUSTODY);
+  expect(documentsById.get(String(documents[1]._id)).status).toBe(DOCUMENT_STATUSES.EXPECTED);
 });
 
 test('rolls back handover and document updates if audit creation fails', async () => {
@@ -255,7 +287,7 @@ test('rolls back handover and document updates if audit creation fails', async (
   expect(afterHandoverCount).toBe(beforeHandoverCount);
   expect(afterAuditCount).toBe(beforeAuditCount);
 
-  const unchangedDocuments = await Document.find({
+  const unchangedDocuments = await InwardDocument.find({
     ...scope(),
     _id: { $in: documents.map((document) => document._id) },
   }).lean();

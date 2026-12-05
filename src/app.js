@@ -65,8 +65,8 @@ export function createApp() {
   api.use('/roles', roleRoutes);
   api.use('/users', userRoutes);
   api.use('/handover', handoverRoutes);
+  api.use('/inward-batches/pending', pendingRouter);
   api.use('/inward-batches', inwardRoutes);
-  api.use('/inward-pending', pendingRouter);
   api.use('/reports', reportRoutes);
   api.use('/results', resultRoutes);
   api.use('/tcs', tcRoutes);

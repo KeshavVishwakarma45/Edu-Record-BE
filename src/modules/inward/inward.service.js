@@ -8,9 +8,9 @@ import { scoped } from '../../utils/scoped.js';
 import { findScopedOr404 } from '../../utils/findScoped.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { audit } from '../../utils/audit.js';
+import { withTransaction } from '../../utils/transaction.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { searchFilter, sortOption, pageOptions } from '../../utils/listQuery.js';
-import { withTransaction } from '../../utils/transaction.js';
 
 const ENTITY = 'inward document';
 
@@ -36,6 +36,14 @@ export async function getStudents(req, id) {
 // API 6: Receive an expected document
 export async function createReceipt(req, batchId, data) {
   const batch = await findScopedOr404(req, InwardBatch, batchId, 'inward batch');
+  const student = await findScopedOr404(req, Student, data.studentId, 'student');
+  if (
+    student.deletedAt ||
+    String(student.courseId) !== String(batch.courseId) ||
+    String(student.universityId) !== String(batch.universityId)
+  ) {
+    throw ApiError.badRequest('Student does not belong to this batch');
+  }
 
   const updateFields = {
     status: DOCUMENT_STATUSES.IN_CUSTODY,
@@ -141,70 +149,89 @@ export async function updateReceipt(req, batchId, receiptId, changes) {
 // API 8: Receive a previously missing document in a later batch
 export async function receiveMissing(req, newBatchId, missingId, data) {
   const newBatch = await findScopedOr404(req, InwardBatch, newBatchId, 'inward batch');
-
   const document = await findScopedOr404(req, InwardDocument, missingId, ENTITY);
 
   if (document.status !== DOCUMENT_STATUSES.NOT_RECEIVED) {
     throw ApiError.conflict('This document is not marked as missing');
   }
-
   if (document.documentType !== newBatch.documentType) {
     throw ApiError.badRequest('Document type does not match the new inward batch');
   }
 
+  const originalBatch = await findScopedOr404(
+    req,
+    InwardBatch,
+    document.batchId,
+    'original inward batch',
+  );
+  const sameExamSession =
+    originalBatch.examSession?.month === newBatch.examSession?.month &&
+    originalBatch.examSession?.year === newBatch.examSession?.year;
+
+  if (
+    String(originalBatch.courseId) !== String(newBatch.courseId) ||
+    String(originalBatch.universityId) !== String(newBatch.universityId) ||
+    originalBatch.examTerm !== newBatch.examTerm ||
+    !sameExamSession
+  ) {
+    throw ApiError.badRequest(
+      'The new inward batch must match the original course, university and exam term/session',
+    );
+  }
+
+  const student = await findScopedOr404(req, Student, document.studentId, 'student');
+  if (
+    student.deletedAt ||
+    String(student.courseId) !== String(newBatch.courseId) ||
+    String(student.universityId) !== String(newBatch.universityId)
+  ) {
+    throw ApiError.badRequest('Student does not belong to the new inward batch');
+  }
+
   const before = document.toObject();
-
-  document.status = DOCUMENT_STATUSES.IN_CUSTODY;
-  document.receivedInBatchId = newBatch._id;
-  document.receivedBy = req.user.id;
-  document.custodyDate = new Date();
-
-  if (!document.missingDetails) {
-    document.missingDetails = {};
-  }
-
-  if (data.documentSerialNo !== undefined) {
-    document.documentSerialNo = data.documentSerialNo;
-  }
-
+  const updateFields = {
+    status: DOCUMENT_STATUSES.IN_CUSTODY,
+    receivedInBatchId: newBatch._id,
+    receivedBy: req.user.id,
+    custodyDate: new Date(),
+    updatedBy: req.user.id,
+  };
+  if (data.documentSerialNo !== undefined) updateFields.documentSerialNo = data.documentSerialNo;
   if (data.storageLocation) {
-    document.storageLocation = {
+    updateFields.storageLocation = {
       almirah: data.storageLocation.almirah ?? '',
       fileNo: data.storageLocation.fileNo ?? '',
     };
   }
 
-  await document.save();
+  // Compare-and-set: the missing record can be received only once.
+  const received = await InwardDocument.findOneAndUpdate(
+    { ...scoped(req), _id: document._id, status: DOCUMENT_STATUSES.NOT_RECEIVED },
+    { $set: updateFields },
+    { returnDocument: 'after', runValidators: true },
+  );
+  if (!received) {
+    throw ApiError.conflict('This missing document has already been received or changed');
+  }
 
-  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, document._id, before, document);
-
-  return document;
+  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, received._id, before, received);
+  return received;
 }
 
 // API 11: Update missing document details
 
 export async function updateMissing(req, batchId, missingId, changes) {
   const batch = await findScopedOr404(req, InwardBatch, batchId, 'inward batch');
+  const document = await findScopedOr404(req, InwardDocument, missingId, ENTITY);
 
-  const document = await InwardDocument.findOne({
-    ...scoped(req),
-    _id: missingId,
-    batchId: batch._id,
-  });
-
-  if (!document) {
+  if (String(document.batchId) !== String(batch._id)) {
     throw ApiError.notFound('Document not found in this batch');
   }
-
-  if (
-    document.status !== DOCUMENT_STATUSES.EXPECTED &&
-    document.status !== DOCUMENT_STATUSES.NOT_RECEIVED
-  ) {
-    throw ApiError.conflict('Only Expected or already missing documents can be updated');
+  if (document.status !== DOCUMENT_STATUSES.NOT_RECEIVED) {
+    throw ApiError.conflict('Only missing documents can be updated');
   }
 
   const before = document.toObject();
-
   const reason = changes.reason ?? document.missingDetails?.reason;
   const followUpDate = changes.followUpDate ?? document.missingDetails?.followUpDate;
   const otherReason = changes.otherReason ?? document.missingDetails?.otherReason ?? '';
@@ -212,25 +239,37 @@ export async function updateMissing(req, batchId, missingId, changes) {
   if (!reason || !followUpDate) {
     throw ApiError.badRequest('Reason and follow-up date are required');
   }
-
   if (reason === 'OTHER' && !otherReason.trim()) {
     throw ApiError.badRequest('Please provide otherReason when reason is OTHER');
   }
 
-  document.missingDetails = {
-    reason,
-    otherReason: reason === 'OTHER' ? otherReason : '',
-    followUpDate,
-  };
+  const updatedDocument = await InwardDocument.findOneAndUpdate(
+    {
+      ...scoped(req),
+      _id: document._id,
+      batchId: batch._id,
+      status: DOCUMENT_STATUSES.NOT_RECEIVED,
+    },
+    {
+      $set: {
+        status: DOCUMENT_STATUSES.NOT_RECEIVED,
+        missingDetails: {
+          reason,
+          otherReason: reason === 'OTHER' ? otherReason : '',
+          followUpDate,
+        },
+        updatedBy: req.user.id,
+      },
+    },
+    { returnDocument: 'after', runValidators: true },
+  );
 
-  document.status = DOCUMENT_STATUSES.NOT_RECEIVED;
-  document.updatedBy = req.user.id;
+  if (!updatedDocument) {
+    throw ApiError.conflict('This document status changed; reload and try again');
+  }
 
-  await document.save();
-
-  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, document._id, before, document);
-
-  return document;
+  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, updatedDocument._id, before, updatedDocument);
+  return updatedDocument;
 }
 
 // API 12: Get all pending/missing documents
@@ -474,6 +513,7 @@ export async function markDocumentMissing(req, batchId, data) {
 
   // 2. SEC-19: Find the student using findScopedOr404 to ensure access-denied is audited
   const student = await findScopedOr404(req, Student, data.studentId, 'student');
+  if (student.deletedAt) throw ApiError.notFound('Student not found');
 
   // 3. Verify student's course and university match the batch
   if (

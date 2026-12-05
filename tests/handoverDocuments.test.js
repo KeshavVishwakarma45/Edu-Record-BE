@@ -1,7 +1,7 @@
 import request from 'supertest';
 
 import { createApp } from '../src/app.js';
-import { Document } from '../src/modules/documents/document.model.js';
+import { InwardBatch, InwardDocument } from '../src/modules/inward/inward.model.js';
 import { Student } from '../src/modules/students/student.model.js';
 
 import { DOCUMENT_STATUSES } from '../src/constants/statuses.js';
@@ -35,33 +35,46 @@ beforeAll(async () => {
     admissionDate: '2024-07-15',
   });
 
-  documents = await Document.create([
+  const batches = await Promise.all(
+    ['Marksheet', 'Provisional', 'Degree'].map((documentType) =>
+      InwardBatch.create({
+        tenantId: world.tenantId,
+        instituteId: world.institutes.ssism._id,
+        universityId: world.affiliations.SSISM.universityId,
+        courseId: world.courses.SSISM._id,
+        examTerm: 'Annual',
+        examSession: { month: 5, year: 2026 },
+        documentType,
+        receivedDate: new Date('2026-05-01'),
+        receivedBy: world.users.ssismAdmin._id,
+      }),
+    ),
+  );
+
+  documents = await InwardDocument.create([
     {
       tenantId: world.tenantId,
       instituteId: world.institutes.ssism._id,
+      batchId: batches[0]._id,
       studentId: student._id,
-      courseId: world.courses.SSISM._id,
-      documentName: '10th Marksheet',
-      documentType: 'Original',
+      documentType: 'Marksheet',
       status: DOCUMENT_STATUSES.IN_CUSTODY,
-      issueDate: new Date('2020-05-15T00:00:00.000Z'),
+      custodyDate: new Date('2020-05-15T00:00:00.000Z'),
     },
     {
       tenantId: world.tenantId,
       instituteId: world.institutes.ssism._id,
+      batchId: batches[1]._id,
       studentId: student._id,
-      courseId: world.courses.SSISM._id,
-      documentName: '12th Marksheet',
-      documentType: 'Original',
+      documentType: 'Provisional',
       status: DOCUMENT_STATUSES.EXPECTED,
     },
     {
       tenantId: world.tenantId,
       instituteId: world.institutes.ssism._id,
+      batchId: batches[2]._id,
       studentId: student._id,
-      courseId: world.courses.SSISM._id,
-      documentName: 'Transfer Certificate',
-      documentType: 'Original',
+      documentType: 'Degree',
       status: DOCUMENT_STATUSES.ISSUED,
     },
   ]);

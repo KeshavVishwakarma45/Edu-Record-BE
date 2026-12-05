@@ -2,8 +2,8 @@ import { Router } from 'express';
 
 import { auth } from '../../middleware/auth.js';
 import { tenantScope } from '../../middleware/tenantScope.js';
+import { requireAnyPermission } from '../../middleware/requirePermission.js';
 import { validate } from '../../middleware/validate.js';
-import { ApiError } from '../../utils/ApiError.js';
 import { PERMISSIONS } from '../../constants/permissions.js';
 
 import {
@@ -16,42 +16,16 @@ import * as controller from './dashboard.controller.js';
 
 const router = Router();
 
-// A user can open the dashboard if they can read at least one module.
-// Individual sections are filtered by their own permissions in the service.
-function requireAnyDashboardPermission(req, _res, next) {
-  const readablePermissions = [
-    PERMISSIONS.INWARD_READ,
-    PERMISSIONS.REPORT_VIEW,
-    PERMISSIONS.HANDOVER_ISSUE,
-    PERMISSIONS.CLEARANCE_VIEW,
-    PERMISSIONS.CLEARANCE_ACT,
-    PERMISSIONS.TC_APPLY,
-    PERMISSIONS.TC_READ,
-    PERMISSIONS.TC_APPROVE,
-    PERMISSIONS.TC_ISSUE,
-  ];
-  const hasAccess = readablePermissions.some((permission) =>
-    req.scope.permissions.includes(permission),
-  );
-
-  if (!hasAccess) {
-    return next(ApiError.forbidden('Your role cannot view dashboard records'));
-  }
-
-  next();
-}
-
-function requireAnyPermission(...permissions) {
-  return (req, _res, next) => {
-    const allowed = permissions.some((permission) => req.scope.permissions.includes(permission));
-
-    if (!allowed) {
-      return next(ApiError.forbidden('Your role cannot view these dashboard records'));
-    }
-
-    return next();
-  };
-}
+const requireAnyDashboardPermission = requireAnyPermission(
+  PERMISSIONS.INWARD_READ,
+  PERMISSIONS.REPORT_VIEW,
+  PERMISSIONS.CLEARANCE_VIEW,
+  PERMISSIONS.CLEARANCE_ACT,
+  PERMISSIONS.TC_APPLY,
+  PERMISSIONS.TC_READ,
+  PERMISSIONS.TC_APPROVE,
+  PERMISSIONS.TC_ISSUE,
+);
 
 // 1. Dashboard summary
 router.get(
@@ -78,11 +52,7 @@ router.get(
   '/recent-inward',
   auth,
   tenantScope,
-  requireAnyPermission(
-    PERMISSIONS.INWARD_READ,
-    PERMISSIONS.REPORT_VIEW,
-    PERMISSIONS.HANDOVER_ISSUE,
-  ),
+  requireAnyPermission(PERMISSIONS.INWARD_READ, PERMISSIONS.REPORT_VIEW),
   validate({ query: dashboardListQuery }),
   controller.getRecentInwardBatches,
 );

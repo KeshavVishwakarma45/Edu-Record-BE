@@ -93,6 +93,7 @@ export async function remove(req, id) {
   const studentExists = await Student.exists({
     ...scoped(req),
     courseId: course._id,
+    deletedAt: null,
   });
 
   if (studentExists) {

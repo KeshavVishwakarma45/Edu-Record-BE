@@ -38,3 +38,23 @@ export const issueTcSchema = Joi.object({
 export const tcIdParams = Joi.object({
   id: objectId().required(),
 });
+
+// TC cancellation requires a mandatory reason.
+export const cancelTcSchema = Joi.object({
+  cancellationReason: Joi.string().trim().min(3).max(500).required().label('Cancellation reason'),
+});
+
+// TC series creation validation.
+export const createTcSeriesSchema = Joi.object({
+  kind: Joi.string().valid('ref', 'serial').required(),
+
+  courseShortCode: Joi.when('kind', {
+    is: 'ref',
+    then: Joi.string().trim().min(1).required(),
+    otherwise: Joi.forbidden(),
+  }),
+
+  year: Joi.number().integer().allow(null).default(null),
+
+  nextNumber: Joi.number().integer().min(1).required(),
+});

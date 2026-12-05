@@ -1,6 +1,6 @@
 import Joi from 'joi';
 import { objectId, listQuery } from '../../utils/validators.js';
-import { INWARD_DOCUMENT_TYPES, MISSING_REASONS } from './inward.model.js';
+import { INWARD_DOCUMENT_TYPES, MISSING_REASONS } from '../../constants/inward.js';
 
 export const inwardBatchIdParams = Joi.object({
   id: objectId().required(),

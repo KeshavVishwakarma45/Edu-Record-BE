@@ -15,6 +15,6 @@
 
 Notes:
 
-- One hand-over = one `withTransaction()` (utils/transaction.js): insert the hand-over, set every document to Issued, audit, all or nothing.
+- One hand-over = one `withTransaction()` (utils/transaction.js): insert the hand-over, set every `InwardDocument` to Issued, audit, all or nothing. `InwardDocument` is the single lifecycle collection (Expected → In custody → Issued); the old `Document` collection is read only for legacy hand-over history.
 - Hand-overs are never edited or deleted after saving (BR-06). No photo, no Issued status (BR-11).
 - Photos and signatures: `uploadImage()` from middleware/upload.js, then `save()` from utils/storage.js.

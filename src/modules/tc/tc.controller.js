@@ -1,68 +1,82 @@
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { sendSuccess, sendList } from '../../utils/response.js';
-import * as tcService from './tc.service.js';
+
+import * as draftsService from './tc.drafts.service.js';
+import * as approvalService from './tc.approval.service.js';
+import * as workflowService from './tc.workflow.service.js';
+import * as pdfService from './tc.pdf.service.js';
 
 // Eligibility and preview
 export const checkEligibility = asyncHandler(async (req, res) => {
-  const result = await tcService.checkEligibility(req, req.params.studentId);
+  const result = await draftsService.checkEligibility(req, req.params.studentId);
   sendSuccess(res, result);
 });
 
 export const getTCData = asyncHandler(async (req, res) => {
-  const result = await tcService.getTCData(req, req.params.studentId);
+  const result = await draftsService.getTCData(req, req.params.studentId);
   sendSuccess(res, result);
 });
 
 // Draft APIs
 export const createTC = asyncHandler(async (req, res) => {
-  const result = await tcService.createTC(req, req.body);
+  const result = await draftsService.createTC(req, req.body);
   sendSuccess(res, result, 201);
 });
 
 export const listTCs = asyncHandler(async (req, res) => {
-  const result = await tcService.listTCs(req);
+  const result = await draftsService.listTCs(req);
   sendList(res, result.rows, result.meta);
 });
 
 export const getTCById = asyncHandler(async (req, res) => {
-  const result = await tcService.getTCById(req, req.params.id);
+  const result = await draftsService.getTCById(req, req.params.id);
   sendSuccess(res, result);
 });
 
 export const updateTC = asyncHandler(async (req, res) => {
-  const result = await tcService.updateTC(req, req.params.id, req.body);
+  const result = await draftsService.updateTC(req, req.params.id, req.body);
   sendSuccess(res, result);
 });
 
-// Six TC workflow APIs
+// TC workflow APIs
 export const submit = asyncHandler(async (req, res) => {
-  const result = await tcService.submit(req, req.params.id);
+  const result = await workflowService.submit(req, req.params.id);
   sendSuccess(res, result);
 });
 
 export const approve = asyncHandler(async (req, res) => {
-  const result = await tcService.approve(req, req.params.id);
+  const result = await approvalService.approve(req, req.params.id);
   sendSuccess(res, result);
 });
 
 export const reject = asyncHandler(async (req, res) => {
-  const result = await tcService.reject(req, req.params.id);
+  const result = await workflowService.reject(req, req.params.id);
   sendSuccess(res, result);
 });
 
 export const pdf = asyncHandler(async (req, res) => {
-  const pdfBuffer = await tcService.generatePdf(req, req.params.id);
+  const pdfBuffer = await pdfService.generatePdf(req, req.params.id);
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="TC-${req.params.id}.pdf"`);
   res.status(200).send(pdfBuffer);
 });
 
 export const issue = asyncHandler(async (req, res) => {
-  const result = await tcService.issue(req, req.params.id);
+  const result = await workflowService.issue(req, req.params.id);
+  sendSuccess(res, result);
+});
+
+export const cancel = asyncHandler(async (req, res) => {
+  const result = await workflowService.cancel(req, req.params.id, req.body.cancellationReason);
   sendSuccess(res, result);
 });
 
 export const history = asyncHandler(async (req, res) => {
-  const result = await tcService.history(req, req.params.id);
+  const result = await workflowService.history(req, req.params.id);
   sendSuccess(res, result);
+});
+
+export const createSeries = asyncHandler(async (req, res) => {
+  const result = await workflowService.createSeries(req, req.body);
+  sendSuccess(res, result, 201);
 });

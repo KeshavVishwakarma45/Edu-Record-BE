@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
 import { createApp } from '../src/app.js';
 
 import { Student } from '../src/modules/students/student.model.js';
-import { Document } from '../src/modules/documents/document.model.js';
+import { InwardBatch, InwardDocument } from '../src/modules/inward/inward.model.js';
 import { Handover } from '../src/modules/documents/handover.model.js';
 
 import { CATEGORIES } from '../src/constants/categories.js';
@@ -43,23 +43,37 @@ beforeAll(async () => {
 
   headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
 
-  const documents = await Document.create([
+  const batches = await Promise.all(
+    ['Marksheet', 'Provisional'].map((documentType) =>
+      InwardBatch.create({
+        tenantId: world.tenantId,
+        instituteId: world.institutes.ssism._id,
+        universityId: world.affiliations.SSISM.universityId,
+        courseId: world.courses.SSISM._id,
+        examTerm: 'Annual',
+        examSession: { month: 5, year: 2026 },
+        documentType,
+        receivedDate: new Date('2026-05-01'),
+        receivedBy: world.users.ssismAdmin._id,
+      }),
+    ),
+  );
+
+  const documents = await InwardDocument.create([
     {
       tenantId: world.tenantId,
       instituteId: world.institutes.ssism._id,
+      batchId: batches[0]._id,
       studentId: student._id,
-      courseId: world.courses.SSISM._id,
-      documentName: '10th Marksheet',
-      documentType: 'Original',
+      documentType: 'Marksheet',
       status: DOCUMENT_STATUSES.ISSUED,
     },
     {
       tenantId: world.tenantId,
       instituteId: world.institutes.ssism._id,
+      batchId: batches[1]._id,
       studentId: student._id,
-      courseId: world.courses.SSISM._id,
-      documentName: '12th Marksheet',
-      documentType: 'Original',
+      documentType: 'Provisional',
       status: DOCUMENT_STATUSES.ISSUED,
     },
   ]);
@@ -101,7 +115,7 @@ test('fetches handover history with student, document and staff details', async 
   expect(res.body.data[0].studentName).toBe('Ram Agrawal');
   expect(res.body.data[0].enrollmentNumber).toBe('ENR-HISTORY001');
 
-  expect(res.body.data[0].documents[0].documentName).toBe('12th Marksheet');
+  expect(res.body.data[0].documents[0].documentName).toBe('Provisional (Annual)');
 
   expect(res.body.data[0].issuingStaffName).toBe(world.users.ssismAdmin.name);
 
@@ -168,4 +182,35 @@ test('supports pagination', async () => {
   expect(secondPage.body.data).toHaveLength(1);
 
   expect(secondPage.body.data[0].handoverId).toBe(String(olderHandover._id));
+});
+
+test('history does not expose staff names from a different owner', async () => {
+  const document = await InwardDocument.findOne({
+    tenantId: world.tenantId,
+    instituteId: world.institutes.ssism._id,
+    studentId: student._id,
+  }).lean();
+
+  const foreignOwnerHandover = await Handover.create({
+    tenantId: world.tenantId,
+    instituteId: world.institutes.ssism._id,
+    studentId: student._id,
+    documentIds: [document._id],
+    receiverType: 'SELF',
+    receiverName: 'Ram Agrawal',
+    receiverMobile: '9876543210',
+    receiverPhotoId: new mongoose.Types.ObjectId(),
+    signedReceiptId: new mongoose.Types.ObjectId(),
+    issuedBy: world.users.ssecTcClerk._id,
+    handoverAt: new Date('2026-11-15T10:00:00.000Z'),
+    status: 'Completed',
+  });
+
+  const res = await request(app).get('/api/v1/handover/history').set(headers);
+
+  expect(res.status).toBe(200);
+  const row = res.body.data.find((item) => item.handoverId === String(foreignOwnerHandover._id));
+  expect(row).toBeTruthy();
+  expect(row.issuingStaffId).toBe(String(world.users.ssecTcClerk._id));
+  expect(row.issuingStaffName).toBeNull();
 });

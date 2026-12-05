@@ -148,4 +148,14 @@ router.post(
   controller.createApplication,
 );
 
+// CLR-4: Sync newly added mandatory departments to an open clearance application.
+router.post(
+  '/applications/:clearanceApplicationId/sync-departments',
+  auth,
+  tenantScope,
+  requirePermission(PERMISSIONS.CLEARANCE_ACT),
+  validate({ params: clearanceApplicationIdParams }),
+  controller.syncApplicationDepartments,
+);
+
 export default router;

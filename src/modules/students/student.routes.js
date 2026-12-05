@@ -8,6 +8,7 @@ import { PERMISSIONS } from '../../constants/permissions.js';
 
 import { uploadExcel } from '../../middleware/uploadExcel.js';
 import { uploadImage } from '../../middleware/upload.js';
+import { importLimiter } from '../../middleware/rateLimit.js';
 import {
   listStudentsQuery,
   createStudentSchema,
@@ -65,6 +66,7 @@ router.post(
   auth,
   tenantScope,
   requirePermission(PERMISSIONS.STUDENT_IMPORT),
+  importLimiter,
   uploadExcel('file'),
   controller.importStudents,
 );
@@ -107,7 +109,7 @@ router.patch(
   auth,
   tenantScope,
   requirePermission(PERMISSIONS.STUDENT_WRITE),
-  validate({ body: updateStudentStatusSchema }),
+  validate({ params: studentIdParams, body: updateStudentStatusSchema }),
   controller.updateStatus,
 );
 

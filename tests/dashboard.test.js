@@ -24,6 +24,7 @@ let ssismStudent;
 let ssecStudent;
 let inwardBatch;
 let issuedTc;
+let issuedTcStudent;
 
 async function createStudent(instituteCode, scholarNo) {
   const institute = world.institutes[instituteCode.toLowerCase() === 'ssism' ? 'ssism' : 'ssec'];
@@ -67,11 +68,11 @@ async function createTc(student, application, status, suffix) {
     clearanceApplicationId: application._id,
     status,
     refNo: `TC-${suffix}`,
-    bookSerial: `BOOK-${suffix}`,
+    bookSerial: status === 'issued' ? 103 : null,
     submittedAt: now,
     approvedAt: status === 'approved' || status === 'issued' ? now : null,
     issuedAt: status === 'issued' ? now : null,
-    receivedBy: status === 'issued' ? 'Student本人' : null,
+    receivedBy: status === 'issued' ? 'Studentµ£¼Σ║║' : null,
   });
 }
 
@@ -89,6 +90,7 @@ beforeAll(async () => {
   tcClerkHeaders = await headersFor(app, world.users.ssismTcClerk, world.institutes.ssism);
 
   ssismStudent = await createStudent('SSISM', 'DASH-SSISM-001');
+  const ssismMissingStudent = await createStudent('SSISM', 'DASH-SSISM-002');
   ssecStudent = await createStudent('SSEC', 'DASH-SSEC-001');
 
   // Inward batch with one received and one missing document.
@@ -118,7 +120,7 @@ beforeAll(async () => {
       tenantId: world.tenantId,
       instituteId: world.institutes.ssism._id,
       batchId: inwardBatch._id,
-      studentId: ssismStudent._id,
+      studentId: ssismMissingStudent._id,
       documentType: 'Marksheet',
       status: DOCUMENT_STATUSES.NOT_RECEIVED,
       missingDetails: { reason: 'NOT_PRINTED' },
@@ -137,17 +139,21 @@ beforeAll(async () => {
     status: CLEARANCE_STATUSES.PENDING,
   });
 
-  // TC records for the attention dashboard.
-  const pendingApplication = await createClearanceApplication(ssismStudent);
-  await createTc(ssismStudent, pendingApplication, 'pending_approval', 'PENDING');
+  // Separate students for independent TC workflows.
+  const pendingTcStudent = await createStudent('SSISM', 'DASH-SSISM-TC-PENDING');
+  const approvedTcStudent = await createStudent('SSISM', 'DASH-SSISM-TC-APPROVED');
+  issuedTcStudent = await createStudent('SSISM', 'DASH-SSISM-TC-ISSUED');
 
-  const ssismStudent2 = await createStudent('SSISM', 'DASH-SSISM-002');
-  const approvedApplication = await createClearanceApplication(ssismStudent2);
-  await createTc(ssismStudent2, approvedApplication, 'approved', 'APPROVED');
+  // TC records for the attention dashboard.
+  const pendingApplication = await createClearanceApplication(pendingTcStudent);
+  await createTc(pendingTcStudent, pendingApplication, 'pending_approval', 'PENDING');
+
+  const approvedApplication = await createClearanceApplication(approvedTcStudent);
+  await createTc(approvedTcStudent, approvedApplication, 'approved', 'APPROVED');
 
   // An issued TC for the recent-TCs endpoint.
-  const issuedApplication = await createClearanceApplication(ssismStudent);
-  issuedTc = await createTc(ssismStudent, issuedApplication, 'issued', 'ISSUED');
+  const issuedApplication = await createClearanceApplication(issuedTcStudent);
+  issuedTc = await createTc(issuedTcStudent, issuedApplication, 'issued', 'ISSUED');
 
   // Data in the second institute verifies institute-level isolation.
   const ssecBatch = await InwardBatch.create({
@@ -306,11 +312,11 @@ describe('GET /api/v1/dashboard/recent-tcs', () => {
     expect(res.body.data[0]).toMatchObject({
       tcId: String(issuedTc._id),
       referenceNumber: 'TC-ISSUED',
-      bookSerial: 'BOOK-ISSUED',
-      studentId: String(ssismStudent._id),
-      studentName: ssismStudent.name,
-      scholarNo: ssismStudent.scholarNo,
-      collectedBy: 'Student本人',
+      bookSerial: 103,
+      studentId: String(issuedTcStudent._id),
+      studentName: 'SSISM Student DASH-SSISM-TC-ISSUED',
+      scholarNo: 'DASH-SSISM-TC-ISSUED',
+      collectedBy: 'Studentµ£¼Σ║║',
     });
     expect(res.body.meta).toMatchObject({
       page: 1,

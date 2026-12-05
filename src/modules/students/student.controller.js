@@ -1,5 +1,6 @@
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { sendSuccess, sendList } from '../../utils/response.js';
+import { XLSX_MIME } from '../../middleware/uploadExcel.js';
 import * as studentService from './student.service.js';
 
 // GET /api/v1/students
@@ -22,10 +23,7 @@ export const getById = asyncHandler(async (req, res) => {
 export const downloadImportTemplate = asyncHandler(async (req, res) => {
   const buffer = await studentService.downloadImportTemplate(req);
 
-  res.setHeader(
-    'Content-Type',
-    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  );
+  res.setHeader('Content-Type', XLSX_MIME);
 
   res.setHeader('Content-Disposition', 'attachment; filename="students-import-template.xlsx"');
 
