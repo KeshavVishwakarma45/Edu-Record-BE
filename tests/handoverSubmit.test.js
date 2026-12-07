@@ -298,3 +298,11 @@ test('rolls back handover and document updates if audit creation fails', async (
     expect(document.issuedBy).toBeNull();
   }
 });
+test('blocks Super Admin from submitting a handover', async () => {
+  const superAdminHeaders = await headersFor(app, world.users.superAdmin, world.institutes.ssism);
+
+  const res = await request(app).post('/api/v1/handover').set(superAdminHeaders).send({});
+
+  expect(res.status).toBe(403);
+  expect(res.body.success).toBe(false);
+});
