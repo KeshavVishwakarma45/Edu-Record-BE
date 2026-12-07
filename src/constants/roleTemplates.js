@@ -5,8 +5,8 @@ import { PERMISSIONS as P, PERMISSION_LIST } from './permissions.js';
 export const ROLE_TEMPLATES = Object.freeze([
   {
     name: 'Admin',
-    description: 'Runs the institute(s): every permission, including users and roles',
-    permissions: PERMISSION_LIST,
+    description: 'Runs the institute(s): all permissions except issuing hand-over documents',
+    permissions: PERMISSION_LIST.filter((permission) => permission !== P.HANDOVER_ISSUE),
   },
   {
     name: 'Principal',
@@ -18,6 +18,7 @@ export const ROLE_TEMPLATES = Object.freeze([
       P.COURSE_WRITE,
       P.STUDENT_READ,
       P.INWARD_READ,
+      P.HANDOVER_VIEW,
       P.CLEARANCE_VIEW,
       P.TC_READ,
       P.TC_APPROVE,
@@ -34,6 +35,7 @@ export const ROLE_TEMPLATES = Object.freeze([
       P.STUDENT_IMPORT,
       P.INWARD_READ,
       P.INWARD_MANAGE,
+      P.HANDOVER_VIEW,
       P.HANDOVER_ISSUE,
     ],
   },
@@ -48,13 +50,20 @@ export const ROLE_TEMPLATES = Object.freeze([
       P.TC_READ,
       P.TC_DRAFT,
       P.TC_ISSUE,
+      P.HANDOVER_VIEW,
       P.HANDOVER_ISSUE,
     ],
   },
   {
     name: 'Accounts',
     description: 'Fees clearance',
-    permissions: [P.COURSE_READ, P.STUDENT_READ, P.CLEARANCE_VIEW, P.CLEARANCE_ACT],
+    permissions: [
+      P.COURSE_READ,
+      P.STUDENT_READ,
+      P.CLEARANCE_VIEW,
+      P.CLEARANCE_ACCOUNTS_VIEW,
+      P.CLEARANCE_ACCOUNTS_ACT,
+    ],
   },
   {
     name: 'Department In-charge',

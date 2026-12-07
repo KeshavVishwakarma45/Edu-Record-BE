@@ -22,7 +22,7 @@ router.get(
   '/students/:studentId/documents',
   auth,
   tenantScope,
-  requirePermission(PERMISSIONS.HANDOVER_ISSUE),
+  requirePermission(PERMISSIONS.HANDOVER_VIEW),
   validate({ params: studentIdParams }),
   controller.listStudentDocuments,
 );
@@ -47,7 +47,7 @@ router.get(
   '/history',
   auth,
   tenantScope,
-  requirePermission(PERMISSIONS.HANDOVER_ISSUE),
+  requirePermission(PERMISSIONS.HANDOVER_VIEW),
   validate({ query: handoverHistoryQuerySchema }),
   controller.listHandoverHistory,
 );
