@@ -21,9 +21,19 @@ import { ROLE_TEMPLATES } from '../../constants/roleTemplates.js';
 const ENTITY = 'role';
 const ADMIN_PERMISSIONS = [PERMISSIONS.USERS_MANAGE, PERMISSIONS.ROLES_MANAGE];
 
-// An admin can only hand out permissions they have themselves (the Super Admin has all)
+// Admins who can manage users may delegate handover issuing to staff,
+// while remaining view-only themselves.
 export function checkGrantable(req, permissions) {
-  const missing = permissions.filter((p) => !req.scope.permissions.includes(p));
+  const callerPermissions = req.scope.permissions ?? [];
+
+  const canDelegateHandoverIssue = callerPermissions.includes(PERMISSIONS.USERS_MANAGE);
+
+  const missing = permissions.filter(
+    (permission) =>
+      !callerPermissions.includes(permission) &&
+      !(permission === PERMISSIONS.HANDOVER_ISSUE && canDelegateHandoverIssue),
+  );
+
   if (missing.length > 0) {
     throw ApiError.forbidden(`You cannot give permissions you do not have: ${missing.join(', ')}`);
   }

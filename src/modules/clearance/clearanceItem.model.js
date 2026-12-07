@@ -59,6 +59,32 @@ const clearanceItemSchema = new mongoose.Schema(
       default: 0,
     },
 
+    // Accounts verification is separate from department clearance.
+    accountsStatus: {
+      type: String,
+      enum: ['PENDING', 'VERIFIED'],
+      default: 'PENDING',
+      required: true,
+    },
+
+    accountsRemark: {
+      type: String,
+      trim: true,
+      maxlength: 500,
+      default: '',
+    },
+
+    accountsUpdatedBy: {
+      type: ObjectId,
+      ref: 'User',
+      default: null,
+    },
+
+    accountsUpdatedAt: {
+      type: Date,
+      default: null,
+    },
+
     statusUpdatedBy: {
       type: ObjectId,
       ref: 'User',

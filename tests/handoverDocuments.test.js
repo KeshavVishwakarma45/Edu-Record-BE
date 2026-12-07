@@ -108,4 +108,12 @@ test('fetches student documents with correct handover eligibility', async () => 
 
   expect(expectedDocument.isEligibleForHandover).toBe(false);
   expect(issuedDocument.isEligibleForHandover).toBe(false);
+
+  // Admin can inspect handover records but cannot upload or issue documents.
+  const uploadDenied = await request(app)
+    .post('/api/v1/handover/upload-photo')
+    .set(headers)
+    .field('studentId', String(student._id));
+
+  expect(uploadDenied.status).toBe(403);
 });

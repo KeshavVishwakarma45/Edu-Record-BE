@@ -28,8 +28,8 @@ export const createClearanceApplicationSchema = Joi.object({
 }).unknown(false);
 
 // CLR-03: Department updates its own clearance item.
-// A remark can be updated independently.
 // NOT_CLEAR requires a reason.
+// CLEAR is not allowed when an outstanding amount is supplied.
 export const updateClearanceItemSchema = Joi.object({
   status: Joi.string()
     .valid(...CLEARANCE_ACTION_STATUSES)
@@ -39,7 +39,7 @@ export const updateClearanceItemSchema = Joi.object({
     }),
 
   remark: Joi.when('status', {
-    is: 'NOT_CLEAR',
+    is: CLEARANCE_STATUSES.NOT_CLEAR,
     then: Joi.string().trim().min(1).max(500).required(),
     otherwise: Joi.string().trim().allow('').max(500),
   }),
@@ -103,6 +103,8 @@ export const listPendingDuesQuery = listQuery(['createdAt', 'updatedAt', 'amount
   departmentId: objectId().allow(''),
   fromDate: Joi.date().iso().raw(),
   toDate: Joi.date().iso().raw(),
+  includeZero: Joi.boolean().default(false),
+  accountsStatus: Joi.string().valid('PENDING', 'VERIFIED'),
 });
 
 // CLR-05: Accounts audit history filters.

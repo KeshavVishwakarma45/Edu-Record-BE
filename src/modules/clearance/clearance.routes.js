@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { auth } from '../../middleware/auth.js';
 import { tenantScope } from '../../middleware/tenantScope.js';
-import { requirePermission } from '../../middleware/requirePermission.js';
+import { requireAnyPermission, requirePermission } from '../../middleware/requirePermission.js';
 import { validate } from '../../middleware/validate.js';
 
 import { PERMISSIONS } from '../../constants/permissions.js';
@@ -78,7 +78,7 @@ router.patch(
   '/items/:itemId',
   auth,
   tenantScope,
-  requirePermission(PERMISSIONS.CLEARANCE_ACT),
+  requireAnyPermission(PERMISSIONS.CLEARANCE_ACT, PERMISSIONS.CLEARANCE_ACCOUNTS_ACT),
   validate({
     params: clearanceItemIdParams,
     body: updateClearanceItemSchema,
@@ -101,7 +101,7 @@ router.get(
   '/accounts/history',
   auth,
   tenantScope,
-  requirePermission(PERMISSIONS.CLEARANCE_ACT),
+  requirePermission(PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW),
   validate({ query: listAccountsHistoryQuery }),
   controller.listAccountsHistory,
 );
@@ -111,7 +111,7 @@ router.get(
   '/accounts/pending-count',
   auth,
   tenantScope,
-  requirePermission(PERMISSIONS.CLEARANCE_ACT),
+  requirePermission(PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW),
   controller.getAccountsPendingCount,
 );
 
@@ -120,7 +120,7 @@ router.get(
   '/accounts/pending-dues',
   auth,
   tenantScope,
-  requirePermission(PERMISSIONS.CLEARANCE_ACT),
+  requirePermission(PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW),
   validate({ query: listPendingDuesQuery }),
   controller.listPendingDues,
 );
@@ -130,7 +130,7 @@ router.patch(
   '/items/:itemId/dues',
   auth,
   tenantScope,
-  requirePermission(PERMISSIONS.CLEARANCE_ACT),
+  requirePermission(PERMISSIONS.CLEARANCE_ACCOUNTS_ACT),
   validate({
     params: clearanceItemIdParams,
     body: updateClearanceDuesSchema,

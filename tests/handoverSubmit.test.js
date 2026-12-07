@@ -94,13 +94,13 @@ beforeAll(async () => {
     admissionDate: '2024-07-15',
   });
 
-  headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
+  headers = await headersFor(app, world.users.ssismTcClerk, world.institutes.ssism);
 });
 
 beforeEach(async () => {
   const fakeReq = {
     scope: scope(),
-    user: { id: world.users.ssismAdmin._id },
+    user: { id: world.users.ssismTcClerk._id },
   };
 
   photoFile = await save(
@@ -161,7 +161,7 @@ test('submits handover for multiple documents successfully', async () => {
   }).lean();
 
   expect(handover).toBeTruthy();
-  expect(String(handover.issuedBy)).toBe(String(world.users.ssismAdmin._id));
+  expect(String(handover.issuedBy)).toBe(String(world.users.ssismTcClerk._id));
   expect(handover.handoverAt).toBeInstanceOf(Date);
 
   const updatedDocuments = await InwardDocument.find({
@@ -174,7 +174,7 @@ test('submits handover for multiple documents successfully', async () => {
   for (const document of updatedDocuments) {
     expect(document.status).toBe(DOCUMENT_STATUSES.ISSUED);
     expect(document.issuedAt).toBeInstanceOf(Date);
-    expect(String(document.issuedBy)).toBe(String(world.users.ssismAdmin._id));
+    expect(String(document.issuedBy)).toBe(String(world.users.ssismTcClerk._id));
   }
 
   const auditEntries = await AuditLog.find({

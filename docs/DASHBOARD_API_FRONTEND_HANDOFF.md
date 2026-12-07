@@ -230,13 +230,13 @@ Only TCs with status `issued` are returned.
 
 Dashboard summary and attention are available when the user has at least one dashboard-readable permission.
 
-| Dashboard section              | Required permission (any one)                                |
-| ------------------------------ | ------------------------------------------------------------ |
-| Inward counts and attention    | `inward.read`, `report.view`, `handover.issue`               |
-| Clearance counts and attention | `clearance.view`, `clearance.act`, `tc.apply`, `report.view` |
-| TC counts and attention        | `tc.read`, `tc.approve`, `tc.issue`, `report.view`           |
-| Recent inward endpoint         | `inward.read`, `report.view`, `handover.issue`               |
-| Recent TCs endpoint            | `tc.read`, `tc.approve`, `tc.issue`, `report.view`           |
+| Dashboard section              | Required permission (any one)                                   |
+| ------------------------------ | --------------------------------------------------------------- |
+| Inward counts and attention    | `inward.read`, `report.view`, `handover.view`, `handover.issue` |
+| Clearance counts and attention | `clearance.view`, `clearance.act`, `tc.apply`, `report.view`    |
+| TC counts and attention        | `tc.read`, `tc.approve`, `tc.issue`, `report.view`              |
+| Recent inward endpoint         | `inward.read`, `report.view`, `handover.view`, `handover.issue` |
+| Recent TCs endpoint            | `tc.read`, `tc.approve`, `tc.issue`, `report.view`              |
 
 The summary and attention endpoints return only the sections permitted for the logged-in user. Inaccessible summary counts remain `0`; inaccessible attention categories are omitted.
 
