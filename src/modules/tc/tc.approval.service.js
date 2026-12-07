@@ -11,6 +11,8 @@ import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { TC_STATUSES } from '../../constants/tcStatuses.js';
 import { STUDENT_STATUSES } from '../../constants/statuses.js';
 import { getActorId, findTc, checkMandatoryClearances } from './tc.helpers.js';
+import { Affiliation } from '../institutes/affiliation.model.js';
+import { University } from '../institutes/university.model.js';
 const ENTITY = 'tc';
 
 export async function approve(req, id) {
@@ -66,6 +68,21 @@ export async function approve(req, id) {
       throw ApiError.badRequest('Institute short code is missing');
     }
 
+    const affiliation = await Affiliation.findOne({
+      ...scoped(req),
+      _id: course.affiliationId,
+    }).session(session);
+
+    if (!affiliation) {
+      throw ApiError.notFound('Course affiliation was not found');
+    }
+
+    const university = await University.findById(affiliation.universityId).session(session);
+
+    if (!university) {
+      throw ApiError.notFound('Affiliated university was not found');
+    }
+
     // ADR-009 keeps numbering continuous (year: null) until the Society confirms
     // whether yearly/academic-year resets are required. The printed calendar year
     // below is derived in IST; do not guess the academic-year boundary.
@@ -99,6 +116,17 @@ export async function approve(req, id) {
         shortCode: institute.shortCode,
         address: institute.address,
         principalName: institute.principalName,
+
+        // Preserve institute asset references for PDF generation
+        logo: institute.logo,
+        sealImage: institute.sealImage,
+        principalSignature: institute.principalSignature,
+      },
+
+      university: {
+        name: university.name,
+        shortCode: university.shortCode,
+        enrollmentLabel: university.enrollmentLabel,
       },
 
       student: student.toObject(),

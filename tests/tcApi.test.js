@@ -7,8 +7,8 @@ import { TC } from '../src/modules/tc/tc.model.js';
 import { TcSeries } from '../src/modules/tc/tcSeries.model.js';
 import { AuditLog } from '../src/modules/audit/auditLog.model.js';
 import { File } from '../src/modules/files/file.model.js';
-import { remove as removeStoredFile } from '../src/utils/storage.js';
-
+import { remove as removeStoredFile, save } from '../src/utils/storage.js';
+import { Institute } from '../src/modules/institutes/institute.model.js';
 import { CATEGORIES } from '../src/constants/categories.js';
 import { GENDERS } from '../src/constants/genders.js';
 import { CLEARANCE_STATUSES } from '../src/constants/clearanceStatuses.js';
@@ -88,7 +88,7 @@ afterAll(async () => {
 });
 
 // -------------------------------------------------------------------
-// 1. POST /api/v1/tcs ΓÇö Creation of TC draft with clearance checks
+// 1. POST /api/v1/tcs — Creation of TC draft with clearance checks
 // -------------------------------------------------------------------
 
 describe('POST /api/v1/tcs', () => {
@@ -108,7 +108,6 @@ describe('POST /api/v1/tcs', () => {
   });
 
   test('rejects TC creation if mandatory departments are not clear', async () => {
-    // Create clearance application with pending status
     const appRes = await request(app)
       .post('/api/v1/clearance/applications')
       .set(tcClerkHeaders)
@@ -134,7 +133,6 @@ describe('POST /api/v1/tcs', () => {
   });
 
   test('successfully creates a TC draft when mandatory clearances are Clear', async () => {
-    // Mark all clearance items for this student as CLEAR
     await ClearanceItem.updateMany(
       { tenantId: world.tenantId, studentId: ssismStudent._id },
       { status: CLEARANCE_STATUSES.CLEAR },
@@ -158,23 +156,23 @@ describe('POST /api/v1/tcs', () => {
       status: 'draft',
     });
 
-    // Verify record in database
     const savedTC = await TC.findOne({
       tenantId: world.tenantId,
       _id: res.body.data._id,
     }).lean();
+
     expect(savedTC).not.toBeNull();
     expect(savedTC.status).toBe('draft');
     expect(String(savedTC.tenantId)).toBe(String(world.tenantId));
     expect(String(savedTC.instituteId)).toBe(String(world.institutes.ssism._id));
 
-    // Verify audit log
     const auditLog = await AuditLog.findOne({
       tenantId: world.tenantId,
       entity: 'tc',
       entityId: savedTC._id,
       action: AUDIT_ACTIONS.CREATE,
     }).lean();
+
     expect(auditLog).not.toBeNull();
   });
 
@@ -208,6 +206,7 @@ describe('POST /api/v1/tcs', () => {
 
   test('rejects TC creation if student is soft-deleted', async () => {
     const deletedStudent = await createStudent('SSISM', 'TC-DEL-001');
+
     await Student.findOneAndUpdate(
       { tenantId: world.tenantId, _id: deletedStudent._id },
       { deletedAt: new Date() },
@@ -227,7 +226,7 @@ describe('POST /api/v1/tcs', () => {
 });
 
 // -------------------------------------------------------------------
-// 2. GET /api/v1/tcs/:id ΓÇö Retrieval by valid TC ID
+// 2. GET /api/v1/tcs/:id — Retrieval by valid TC ID
 // -------------------------------------------------------------------
 
 describe('GET /api/v1/tcs/:id', () => {
@@ -238,6 +237,7 @@ describe('GET /api/v1/tcs/:id', () => {
       tenantId: world.tenantId,
       studentId: ssismStudent._id,
     }).lean();
+
     createdTcId = String(existing._id);
   });
 
@@ -248,6 +248,7 @@ describe('GET /api/v1/tcs/:id', () => {
     expect(res.body.success).toBe(true);
 
     const { tc, student, course, clearanceSummary } = res.body.data;
+
     expect(tc).toMatchObject({
       _id: createdTcId,
       studentId: String(ssismStudent._id),
@@ -261,6 +262,7 @@ describe('GET /api/v1/tcs/:id', () => {
       scholarNo: ssismStudent.scholarNo,
       name: ssismStudent.name,
     });
+
     expect(student.university).toHaveProperty('enrollmentLabel');
 
     expect(course).toMatchObject({
@@ -277,12 +279,12 @@ describe('GET /api/v1/tcs/:id', () => {
     expect(res.status).toBe(404);
     expect(res.body.success).toBe(false);
 
-    // Verify ACCESS_DENIED_RECORD audit log entry
     const accessDenied = await AuditLog.findOne({
       tenantId: world.tenantId,
       action: AUDIT_ACTIONS.ACCESS_DENIED_RECORD,
       entityId: createdTcId,
     }).lean();
+
     expect(accessDenied).not.toBeNull();
   });
 
@@ -301,7 +303,7 @@ describe('GET /api/v1/tcs/:id', () => {
 });
 
 // -------------------------------------------------------------------
-// 3. PATCH /api/v1/tcs/:id ΓÇö Draft update functionality
+// 3. PATCH /api/v1/tcs/:id — Draft update functionality
 // -------------------------------------------------------------------
 
 describe('PATCH /api/v1/tcs/:id', () => {
@@ -312,6 +314,7 @@ describe('PATCH /api/v1/tcs/:id', () => {
       tenantId: world.tenantId,
       studentId: ssismStudent._id,
     }).lean();
+
     createdTcId = String(existing._id);
   });
 
@@ -330,26 +333,25 @@ describe('PATCH /api/v1/tcs/:id', () => {
       status: 'draft',
     });
 
-    // Verify in database
     const updated = await TC.findOne({
       tenantId: world.tenantId,
       _id: createdTcId,
     }).lean();
+
     expect(updated.reasonForLeaving).toBe('Family Relocation');
     expect(updated.conduct).toBe('Very Good');
 
-    // Verify audit log
     const updateAudit = await AuditLog.findOne({
       tenantId: world.tenantId,
       entity: 'tc',
       entityId: createdTcId,
       action: AUDIT_ACTIONS.UPDATE,
     }).lean();
+
     expect(updateAudit).not.toBeNull();
   });
 
   test('rejects update if TC status is not draft', async () => {
-    // Temporarily set TC status to approved
     await TC.findOneAndUpdate(
       { tenantId: world.tenantId, _id: createdTcId },
       { status: 'approved' },
@@ -363,7 +365,6 @@ describe('PATCH /api/v1/tcs/:id', () => {
     expect(res.body.success).toBe(false);
     expect(res.body.error.message).toMatch(/only draft/i);
 
-    // Restore to draft for any remaining tests
     await TC.findOneAndUpdate({ tenantId: world.tenantId, _id: createdTcId }, { status: 'draft' });
   });
 
@@ -392,6 +393,7 @@ describe('PATCH /api/v1/tcs/:id', () => {
 describe('TC workflow safety', () => {
   test('defines scoped unique indexes for both official TC numbers', () => {
     const indexes = TC.schema.indexes();
+
     expect(
       indexes.some(
         ([keys, options]) =>
@@ -401,6 +403,7 @@ describe('TC workflow safety', () => {
           options.unique === true,
       ),
     ).toBe(true);
+
     expect(
       indexes.some(
         ([keys, options]) =>
@@ -410,6 +413,7 @@ describe('TC workflow safety', () => {
           options.unique === true,
       ),
     ).toBe(true);
+
     expect(
       indexes.some(
         ([keys, options]) =>
@@ -429,26 +433,32 @@ describe('TC workflow safety', () => {
       .post('/api/v1/tcs/series')
       .set(ssismAdminHeaders)
       .send({ kind: 'ref', courseShortCode: 'BCA', year: null, nextNumber: 1 });
+
     expect(refSeries.status).toBe(201);
 
     const serialSeries = await request(app)
       .post('/api/v1/tcs/series')
       .set(ssismAdminHeaders)
       .send({ kind: 'serial', year: null, nextNumber: 1 });
+
     expect(serialSeries.status).toBe(201);
 
     const duplicateSeries = await request(app)
       .post('/api/v1/tcs/series')
       .set(ssismAdminHeaders)
       .send({ kind: 'serial', year: null, nextNumber: 99 });
+
     expect(duplicateSeries.status).toBe(409);
 
     const student = await createStudent('SSISM', 'TC-SOD-001');
+
     const clearanceRes = await request(app)
       .post('/api/v1/clearance/applications')
       .set(ssismAdminHeaders)
       .send({ ...applicationBody, studentId: String(student._id) });
+
     expect(clearanceRes.status).toBe(201);
+
     await ClearanceItem.updateMany(
       { tenantId: world.tenantId, studentId: student._id },
       { status: CLEARANCE_STATUSES.CLEAR },
@@ -462,25 +472,30 @@ describe('TC workflow safety', () => {
         reasonForLeaving: 'Course completed',
         conduct: 'Good',
       });
+
     expect(createRes.status).toBe(201);
+
     const tcId = createRes.body.data._id;
 
     const submitRes = await request(app)
       .post(`/api/v1/tcs/${tcId}/submit`)
       .set(ssismAdminHeaders)
       .send({});
+
     expect(submitRes.status).toBe(200);
 
     const selfApprove = await request(app)
       .post(`/api/v1/tcs/${tcId}/approve`)
       .set(ssismAdminHeaders)
       .send({});
+
     expect(selfApprove.status).toBe(403);
 
     const principalApprove = await request(app)
       .post(`/api/v1/tcs/${tcId}/approve`)
       .set(ssismPrincipalHeaders)
       .send({});
+
     expect(principalApprove.status).toBe(200);
     expect(principalApprove.body.data.status).toBe('approved');
 
@@ -490,6 +505,7 @@ describe('TC workflow safety', () => {
       .field('receivedBy', 'Student / Guardian')
       .attach('handoverPhoto', PNG, { filename: 'handover.png', contentType: 'image/png' })
       .attach('receiverSignature', PNG, { filename: 'signature.png', contentType: 'image/png' });
+
     expect(issueRes.status).toBe(200);
     expect(issueRes.body.data.tc.status).toBe('issued');
     expect(issueRes.body.data.student.status).toBe('TC issued');
@@ -497,6 +513,7 @@ describe('TC workflow safety', () => {
     const historyRes = await request(app)
       .get(`/api/v1/tcs/${tcId}/history`)
       .set(ssismPrincipalHeaders);
+
     expect(historyRes.status).toBe(200);
     expect(historyRes.body.data.some((entry) => entry.action === AUDIT_ACTIONS.TC_ISSUED)).toBe(
       true,
@@ -516,6 +533,7 @@ describe('TC workflow safety', () => {
       tenantId: world.tenantId,
       _id: student._id,
     }).lean();
+
     expect(restoredStudent.status).toBe('Studying');
     expect(restoredStudent.tcRefNo).toBeNull();
     expect(restoredStudent.tcBookSerial).toBeNull();
@@ -523,11 +541,14 @@ describe('TC workflow safety', () => {
 
   test('Principal can reject a submitted TC with a recorded reason', async () => {
     const student = await createStudent('SSISM', 'TC-REJECT-001');
+
     const clearanceRes = await request(app)
       .post('/api/v1/clearance/applications')
       .set(ssismAdminHeaders)
       .send({ ...applicationBody, studentId: String(student._id) });
+
     expect(clearanceRes.status).toBe(201);
+
     await ClearanceItem.updateMany(
       { tenantId: world.tenantId, studentId: student._id },
       { status: CLEARANCE_STATUSES.CLEAR },
@@ -541,19 +562,23 @@ describe('TC workflow safety', () => {
         reasonForLeaving: 'Course completed',
         conduct: 'Good',
       });
+
     expect(createRes.status).toBe(201);
+
     const tcId = createRes.body.data._id;
 
     const submitRes = await request(app)
       .post(`/api/v1/tcs/${tcId}/submit`)
       .set(ssismAdminHeaders)
       .send({});
+
     expect(submitRes.status).toBe(200);
 
     const rejectRes = await request(app)
       .post(`/api/v1/tcs/${tcId}/reject`)
       .set(ssismPrincipalHeaders)
       .send({ rejectionReason: 'Please correct the student details' });
+
     expect(rejectRes.status).toBe(200);
     expect(rejectRes.body.data.status).toBe('rejected');
     expect(rejectRes.body.data.rejectionReason).toBe('Please correct the student details');
@@ -564,6 +589,7 @@ describe('TC workflow safety', () => {
       .patch('/api/v1/students/not-an-object-id/status')
       .set(ssismAdminHeaders)
       .send({ status: 'Studying' });
+
     expect(invalidId.status).toBe(400);
   });
 
@@ -572,17 +598,21 @@ describe('TC workflow safety', () => {
       .patch(`/api/v1/students/${ssismStudent._id}/status`)
       .set(ssismAdminHeaders)
       .send({ status: 'TC issued' });
+
     expect(directSet.status).toBe(400);
 
     await Student.updateOne(
       { tenantId: world.tenantId, _id: ssismStudent._id },
       { $set: { status: 'TC issued' } },
     );
+
     const undo = await request(app)
       .patch(`/api/v1/students/${ssismStudent._id}/status`)
       .set(ssismAdminHeaders)
       .send({ status: 'Studying' });
+
     expect(undo.status).toBe(409);
+
     await Student.updateOne(
       { tenantId: world.tenantId, _id: ssismStudent._id },
       { $set: { status: 'Studying' } },
@@ -591,11 +621,14 @@ describe('TC workflow safety', () => {
 
   test('parallel draft requests create only one active TC for a student', async () => {
     const student = await createStudent('SSISM', 'TC-RACE-DRAFT-001');
+
     const clearanceRes = await request(app)
       .post('/api/v1/clearance/applications')
       .set(ssismAdminHeaders)
       .send({ ...applicationBody, studentId: String(student._id) });
+
     expect(clearanceRes.status).toBe(201);
+
     await ClearanceItem.updateMany(
       { tenantId: world.tenantId, studentId: student._id },
       { status: CLEARANCE_STATUSES.CLEAR },
@@ -606,8 +639,11 @@ describe('TC workflow safety', () => {
         .post('/api/v1/tcs')
         .set(ssismAdminHeaders)
         .send({ studentId: String(student._id), reasonForLeaving: 'Completed', conduct: 'Good' });
+
     const responses = await Promise.all([createDraft(), createDraft()]);
+
     expect(responses.map((response) => response.status).sort()).toEqual([201, 409]);
+
     expect(
       await TC.countDocuments({
         tenantId: world.tenantId,
@@ -620,11 +656,49 @@ describe('TC workflow safety', () => {
 
   test('approval rechecks clearance and the approved detail stays on its snapshot', async () => {
     const student = await createStudent('SSISM', 'TC-SNAPSHOT-001');
+
     const clearanceRes = await request(app)
       .post('/api/v1/clearance/applications')
       .set(ssismAdminHeaders)
       .send({ ...applicationBody, studentId: String(student._id) });
+
     expect(clearanceRes.status).toBe(201);
+
+    // Create and attach a test institute logo before TC approval.
+    const logoBuffer = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j7ZkAAAAASUVORK5CYII=',
+      'base64',
+    );
+
+    const logoFile = await save(
+      {
+        scope: {
+          tenantId: world.tenantId,
+          instituteId: world.institutes.ssism._id,
+        },
+        user: {
+          id: world.users.ssismAdmin._id,
+        },
+      },
+      {
+        buffer: logoBuffer,
+        originalname: 'ssism-logo.png',
+        mimetype: 'image/png',
+        size: logoBuffer.length,
+      },
+      null,
+    );
+
+    await Institute.updateOne(
+      {
+        tenantId: world.tenantId,
+        _id: world.institutes.ssism._id,
+      },
+      {
+        $set: { logo: logoFile._id },
+      },
+    );
+
     await ClearanceItem.updateMany(
       { tenantId: world.tenantId, studentId: student._id },
       { status: CLEARANCE_STATUSES.CLEAR },
@@ -634,46 +708,66 @@ describe('TC workflow safety', () => {
       .post('/api/v1/tcs')
       .set(ssismAdminHeaders)
       .send({ studentId: String(student._id), reasonForLeaving: 'Completed', conduct: 'Good' });
+
     expect(createRes.status).toBe(201);
+
     const tcId = createRes.body.data._id;
+
     const submitRes = await request(app)
       .post(`/api/v1/tcs/${tcId}/submit`)
       .set(ssismAdminHeaders)
       .send({});
+
     expect(submitRes.status).toBe(200);
 
     await ClearanceItem.updateOne(
       { tenantId: world.tenantId, studentId: student._id },
       { $set: { status: CLEARANCE_STATUSES.PENDING } },
     );
+
     const blockedApproval = await request(app)
       .post(`/api/v1/tcs/${tcId}/approve`)
       .set(ssismPrincipalHeaders)
       .send({});
+
     expect(blockedApproval.status).toBe(409);
 
     await ClearanceItem.updateMany(
       { tenantId: world.tenantId, studentId: student._id },
       { status: CLEARANCE_STATUSES.CLEAR },
     );
+
     const approved = await request(app)
       .post(`/api/v1/tcs/${tcId}/approve`)
       .set(ssismPrincipalHeaders)
       .send({});
+
     expect(approved.status).toBe(200);
     expect(typeof approved.body.data.bookSerial).toBe('number');
+
+    // Verify that the approved snapshot captured the institute logo reference.
+    const approvedTc = await TC.findOne({
+      tenantId: world.tenantId,
+      _id: tcId,
+    }).lean();
+
+    expect(String(approvedTc.snapshot.institute.logo)).toBe(String(logoFile._id));
 
     const principalPdf = await request(app)
       .get(`/api/v1/tcs/${tcId}/pdf`)
       .set(ssismPrincipalHeaders);
 
-    expect(principalPdf.status).not.toBe(403);
+    expect(principalPdf.status).toBe(200);
+    expect(principalPdf.headers['content-type']).toMatch(/application\/pdf/);
+    expect(principalPdf.body.subarray(0, 5).toString()).toBe('%PDF-');
 
     await Student.updateOne(
       { tenantId: world.tenantId, instituteId: world.institutes.ssism._id, _id: student._id },
       { $set: { name: 'Changed Live Name' } },
     );
+
     const detail = await request(app).get(`/api/v1/tcs/${tcId}`).set(ssismPrincipalHeaders);
+
     expect(detail.status).toBe(200);
     expect(detail.body.data.student.name).toBe('SSISM Student TC-SNAPSHOT-001');
     expect(detail.body.data.tc.snapshot.student.name).toBe('SSISM Student TC-SNAPSHOT-001');
@@ -682,6 +776,7 @@ describe('TC workflow safety', () => {
   test('20 parallel Principal approvals allocate consecutive unique numbers', async () => {
     const firstRef = 7000;
     const firstSerial = 9000;
+
     await TcSeries.updateOne(
       {
         tenantId: world.tenantId,
@@ -692,6 +787,7 @@ describe('TC workflow safety', () => {
       },
       { $set: { nextNumber: firstRef } },
     );
+
     await TcSeries.updateOne(
       {
         tenantId: world.tenantId,
@@ -703,27 +799,36 @@ describe('TC workflow safety', () => {
     );
 
     const tcIds = [];
+
     for (let index = 0; index < 20; index += 1) {
       const student = await createStudent('SSISM', `TC-PAR-${String(index).padStart(3, '0')}`);
+
       const clearanceRes = await request(app)
         .post('/api/v1/clearance/applications')
         .set(ssismAdminHeaders)
         .send({ ...applicationBody, studentId: String(student._id) });
+
       expect(clearanceRes.status).toBe(201);
+
       await ClearanceItem.updateMany(
         { tenantId: world.tenantId, studentId: student._id },
         { status: CLEARANCE_STATUSES.CLEAR },
       );
+
       const draft = await request(app)
         .post('/api/v1/tcs')
         .set(ssismAdminHeaders)
         .send({ studentId: String(student._id), reasonForLeaving: 'Completed', conduct: 'Good' });
+
       expect(draft.status).toBe(201);
+
       const submitted = await request(app)
         .post(`/api/v1/tcs/${draft.body.data._id}/submit`)
         .set(ssismAdminHeaders)
         .send({});
+
       expect(submitted.status).toBe(200);
+
       tcIds.push(draft.body.data._id);
     }
 
@@ -732,20 +837,24 @@ describe('TC workflow safety', () => {
         request(app).post(`/api/v1/tcs/${id}/approve`).set(ssismPrincipalHeaders).send({}),
       ),
     );
+
     expect(approvals.every((response) => response.status === 200)).toBe(true);
+
     const refs = approvals
       .map((response) => Number(response.body.data.refNo.split('/').at(-1)))
       .sort((a, b) => a - b);
+
     const serials = approvals
       .map((response) => response.body.data.bookSerial)
       .sort((a, b) => a - b);
+
     expect(refs).toEqual(Array.from({ length: 20 }, (_, index) => firstRef + index));
     expect(serials).toEqual(Array.from({ length: 20 }, (_, index) => firstSerial + index));
   });
 });
 
 // -------------------------------------------------------------------
-// 5. GET /api/v1/tcs ΓÇö List TCs with filters and pagination
+// 5. GET /api/v1/tcs — List TCs with filters and pagination
 // -------------------------------------------------------------------
 
 describe('GET /api/v1/tcs', () => {

@@ -1,0 +1,341 @@
+﻿<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>SANT SINGAJI INSTITUTE OF SCIENCE & MANAGEMENT - College Leaving Certificate</title>
+    <style>
+      @page {
+        size: A4 portrait;
+        margin: 5mm;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        color: #222;
+        font-family: Georgia, 'Times New Roman', serif;
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+      .sheet {
+        width: 200mm;
+        height: 287mm;
+        margin: 0 auto;
+        padding: 5mm 5.5mm 4mm;
+        background: #f5b8ca;
+        border: 0.35mm solid #777;
+        overflow: hidden;
+        position: relative;
+      }
+      .header {
+        min-height: 22mm;
+        border: 0.35mm solid #7c3150;
+        display: grid;
+        grid-template-columns: 24mm 1fr;
+        align-items: center;
+        padding: 1.2mm 2mm;
+        gap: 2mm;
+      }
+      .logo-wrap {
+        width: 21mm;
+        height: 19mm;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .logo {
+        max-width: 21mm;
+        max-height: 19mm;
+        object-fit: contain;
+      }
+      .heading {
+        text-align: center;
+        min-width: 0;
+      }
+      .heading h1 {
+        margin: 0;
+        color: #7c3150;
+        font:
+          bold 14pt Georgia,
+          'Times New Roman',
+          serif;
+        line-height: 1.05;
+      }
+      .campus {
+        margin-top: 1.2mm;
+        font:
+          8.2pt Arial,
+          sans-serif;
+        line-height: 1.1;
+      }
+      .affiliation {
+        margin-top: 1mm;
+        font:
+          bold 7.8pt Arial,
+          sans-serif;
+        line-height: 1.1;
+      }
+      .website {
+        margin-top: 0.5mm;
+        font:
+          7.5pt Arial,
+          sans-serif;
+      }
+      .meta {
+        display: grid;
+        grid-template-columns: 1fr 1fr 1fr;
+        align-items: center;
+        margin: 2.5mm 0 1.5mm;
+        font:
+          8.4pt Arial,
+          sans-serif;
+      }
+      .meta .center {
+        text-align: center;
+      }
+      .meta .right {
+        text-align: right;
+      }
+      .serial {
+        font:
+          bold 8pt Arial,
+          sans-serif;
+        text-align: center;
+        margin-top: -1mm;
+      }
+      .title {
+        width: max-content;
+        max-width: 100%;
+        margin: 1.6mm auto 2mm;
+        padding: 0.7mm 3.5mm;
+        border: 0.35mm solid #7c3150;
+        border-radius: 2mm;
+        color: #7c3150;
+        font:
+          bold 14pt Georgia,
+          serif;
+        line-height: 1.1;
+        text-align: center;
+      }
+      .fields {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        column-gap: 5mm;
+        row-gap: 0;
+        font:
+          8.7pt Georgia,
+          'Times New Roman',
+          serif;
+      }
+      .field {
+        min-width: 0;
+        height: 8.15mm;
+        display: flex;
+        align-items: flex-end;
+        gap: 1.1mm;
+        padding: 0 0.4mm 1mm;
+        border-bottom: 0.25mm dotted #777;
+      }
+      .field.full {
+        grid-column: 1/-1;
+      }
+      .label {
+        white-space: nowrap;
+        flex: 0 0 auto;
+      }
+      .value {
+        min-width: 0;
+        flex: 1;
+        min-height: 3.3mm;
+        font:
+          600 8.6pt Arial,
+          sans-serif;
+        overflow-wrap: anywhere;
+      }
+      .field.long .value {
+        white-space: nowrap;
+        overflow: hidden;
+      }
+      .signatures {
+        display: grid;
+        grid-template-columns: 1fr 1fr 1fr;
+        gap: 5mm;
+        margin-top: 8mm;
+        align-items: end;
+      }
+      .sign {
+        min-height: 9mm;
+        text-align: center;
+        position: relative;
+        padding-top: 1.2mm;
+        border-top: 0.25mm solid #777;
+        font:
+          8.5pt Georgia,
+          serif;
+      }
+      .sign img {
+        display: block;
+        margin: -8mm auto 0;
+        max-width: 34mm;
+        max-height: 8mm;
+        object-fit: contain;
+      }
+      .character {
+        margin-top: 4.5mm;
+      }
+      .character .title {
+        margin-bottom: 2.5mm;
+      }
+      .character p {
+        margin: 2mm 0;
+        font:
+          9.2pt Georgia,
+          'Times New Roman',
+          serif;
+        line-height: 1.45;
+        text-align: justify;
+      }
+      .character .date-sign {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-end;
+        margin-top: 7mm;
+        font:
+          8.5pt Georgia,
+          serif;
+      }
+      .principal {
+        width: 42mm;
+        min-height: 13mm;
+        border-top: 0.25mm solid #777;
+        text-align: center;
+        padding-top: 1mm;
+        position: relative;
+      }
+      @media print {
+        html,
+        body {
+          width: 210mm;
+          height: 297mm;
+        }
+        .sheet {
+          break-inside: avoid;
+          page-break-inside: avoid;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="sheet">
+      <header class="header">
+        <div class="logo-wrap"><img class="logo" src="{{logoDataUri}}" alt="Institute logo" /></div>
+        <div class="heading">
+          <h1>SANT SINGAJI INSTITUTE OF SCIENCE & MANAGEMENT</h1>
+          <div class="campus">
+            Campus: NH-59A, Gram Sandalpur Tehsil-Khategaon District-Dewas (M.P.) 455337
+          </div>
+          <div class="affiliation">University: {{universityName}}</div>
+          <div class="website">Website: www.ssism.org</div>
+        </div>
+      </header>
+      <div class="meta">
+        <div>Ref No.: <strong>{{refNo}}</strong></div>
+        <div class="center"></div>
+        <div class="right">Date: <strong>{{approvedAt}}</strong></div>
+      </div>
+      <div class="serial">Book Serial No.: {{bookSerial}}</div>
+      <h2 class="title">COLLEGE LEAVING CERTIFICATE</h2>
+      <section class="fields" aria-label="Student details">
+        <div class="field full">
+          <span class="label">Mr./Ms.</span><span class="value">{{studentName}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Father's Name Mr.</span><span class="value">{{fatherName}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Mother's Name Mrs.</span><span class="value">{{motherName}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Address</span><span class="value">{{address}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Mobile No.</span><span class="value">{{mobile}}</span>
+        </div>
+        <div class="field">
+          <span class="label">{{enrollmentLabel}}</span><span class="value">{{enrollmentNo}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Scholar No.</span><span class="value">{{scholarNo}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Date of Birth</span><span class="value">{{dob}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Category - GEN/OBC/SC/ST</span><span class="value">{{category}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Date of Admission</span><span class="value">{{admissionDate}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Course &amp; Class Admitted</span
+          ><span class="value">{{courseName}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Last examination</span><span class="value">{{lastExamination}}</span>
+        </div>
+        <div class="field">
+          <span class="label">(Passed/Failed/Suppl/ATKT)</span
+          ><span class="value">{{resultStatus}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Division</span><span class="value">{{division}} {{cgpa}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Date of Result</span><span class="value">{{resultDate}}</span>
+        </div>
+        <div class="field full">
+          <span class="label">Reason for leaving the institute</span
+          ><span class="value">{{reasonForLeaving}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Last fees paid Rs.</span><span class="value">{{lastFeesPaid}}</span>
+        </div>
+        <div class="field">
+          <span class="label">Date</span><span class="value">{{lastFeesPaidDate}}</span>
+        </div>
+        <div class="field full">
+          <span class="label">Pending Fees Rs.</span><span class="value">{{pendingFees}}</span>
+        </div>
+      </section>
+      <div class="signatures">
+        <div class="sign">Prepared By</div>
+        <div class="sign">Account Dept.</div>
+        <div class="sign">Principal/Director</div>
+      </div>
+      <section class="character">
+        <h2 class="title">CHARACTER CERTIFICATE</h2>
+        <p>
+          This is to certify that Mr./Ms. <strong>{{studentName}}</strong>, son/daughter of
+          <strong>{{motherName}}</strong> of Mr. <strong>{{fatherName}}</strong>, was a bonafide
+          student of <strong>SANT SINGAJI INSTITUTE OF SCIENCE & MANAGEMENT</strong>.
+        </p>
+        <p>
+          From <strong>{{admissionYear}}</strong> to <strong>{{leavingYear}}</strong>. During
+          his/her stay at the college, his/her character and conduct remained
+          <strong>{{conduct}}</strong>.
+        </p>
+        <p>We wish him/her all the best for his/her future endeavors.</p>
+        <div class="date-sign">
+          <div>Date: <strong>{{approvedAt}}</strong></div>
+          <div class="principal">Principal/Director</div>
+        </div>
+      </section>
+    </main>
+  </body>
+</html>

@@ -62,29 +62,56 @@ export function formatDate(value) {
 
 export function buildPdfData(snapshot) {
   const institute = snapshot.institute ?? {};
+  const university = snapshot.university ?? {};
   const student = snapshot.student ?? {};
   const course = snapshot.course ?? {};
   const tc = snapshot.tc ?? {};
   const numbering = snapshot.numbering ?? {};
+
   return {
+    // Institute details
     instituteName: institute.name,
     instituteAddress: institute.address,
     instituteShortCode: institute.shortCode,
     principalName: institute.principalName,
+
+    // University details
+    universityName: university.name,
+    universityShortCode: university.shortCode,
+    enrollmentLabel: university.enrollmentLabel,
+
+    // Student details
     studentName: student.name,
     fatherName: student.fatherName,
     motherName: student.motherName,
+    address: student.address,
+    mobile: student.mobile,
+    category: student.category,
     enrollmentNo: student.enrollmentNo,
     scholarNo: student.scholarNo,
     rollNo: student.rollNo,
     dob: formatDate(student.dob),
     admissionDate: formatDate(student.admissionDate),
+
+    // Course details
     courseName: course.name,
     branch: student.branch || course.branch,
+
+    // TC details
     reasonForLeaving: tc.reasonForLeaving,
     conduct: tc.conduct,
     refNo: numbering.refNo,
     bookSerial: numbering.bookSerial,
+    lastExamination: '',
+    resultStatus: '',
+    division: '',
+    cgpa: '',
+    resultDate: '',
+    lastFeesPaid: '',
+    lastFeesPaidDate: '',
+    pendingFees: '',
+    admissionYear: '',
+    leavingYear: '',
     approvedAt: formatDate(snapshot.approvedAt),
   };
 }

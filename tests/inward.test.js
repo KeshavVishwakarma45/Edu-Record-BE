@@ -366,7 +366,7 @@ describe('Inward batch and document workflow', () => {
   });
 
   test('GET /api/v1/inward-pending lists pending documents with populated student and batch', async () => {
-    const res = await request(app).get('/api/v1/inward-pending').set(ssismHeaders);
+    const res = await request(app).get('/api/v1/inward-batches/pending').set(ssismHeaders);
 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);

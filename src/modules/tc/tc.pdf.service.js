@@ -7,8 +7,40 @@ import { audit } from '../../utils/audit.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { TC_STATUSES } from '../../constants/tcStatuses.js';
 import { findTc, buildPdfData, replaceTemplateValues } from './tc.helpers.js';
+import { File } from '../files/file.model.js';
+import { getStream } from '../../utils/storage.js';
+import { scoped } from '../../utils/scoped.js';
 
 const ENTITY = 'tc';
+
+async function getLogoDataUri(req, snapshot) {
+  const logoId = snapshot.institute?.logo;
+
+  if (!logoId) return '';
+
+  const file = await File.findOne({
+    ...scoped(req),
+    _id: logoId,
+  })
+    .select('_id storageKey mimeType')
+    .lean();
+
+  if (!file || !['image/jpeg', 'image/png', 'image/webp'].includes(file.mimeType)) {
+    return '';
+  }
+
+  const chunks = [];
+
+  for await (const chunk of getStream(file)) {
+    chunks.push(chunk);
+  }
+
+  const imageBuffer = Buffer.concat(chunks);
+
+  if (!imageBuffer.length) return '';
+
+  return `data:${file.mimeType};base64,${imageBuffer.toString('base64')}`;
+}
 
 const TC_PDF_TEMPLATE_BY_INSTITUTE = Object.freeze({
   SSISM: 'tc-ssism.html',
@@ -105,7 +137,12 @@ export async function generatePdf(req, id) {
     );
   }
 
-  const pdfData = buildPdfData(snapshot);
+  const logoDataUri = await getLogoDataUri(req, snapshot);
+
+  const pdfData = {
+    ...buildPdfData(snapshot),
+    logoDataUri,
+  };
   const templateBaseUrl = pathToFileURL(
     `${path.join(__dirname, '../../templates')}${path.sep}`,
   ).href;
