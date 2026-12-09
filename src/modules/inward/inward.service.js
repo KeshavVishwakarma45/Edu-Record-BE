@@ -1,17 +1,15 @@
-import mongoose from 'mongoose';
 import { InwardBatch, InwardDocument } from './inward.model.js';
 import { Student } from '../students/student.model.js';
 import { Course } from '../courses/course.model.js';
 import { Affiliation } from '../institutes/affiliation.model.js';
 import { File } from '../files/file.model.js';
-
+import { DOCUMENT_STATUSES } from '../../constants/statuses.js';
 import { scoped } from '../../utils/scoped.js';
 import { findScopedOr404 } from '../../utils/findScoped.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { audit } from '../../utils/audit.js';
 import { withTransaction } from '../../utils/transaction.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
-import { DOCUMENT_STATUSES } from '../../constants/statuses.js';
 import { searchFilter, sortOption, pageOptions } from '../../utils/listQuery.js';
 
 const ENTITY = 'inward document';
@@ -38,16 +36,13 @@ export async function getStudents(req, id) {
 // API 6: Receive an expected document
 export async function createReceipt(req, batchId, data) {
   const batch = await findScopedOr404(req, InwardBatch, batchId, 'inward batch');
-
-  const existing = await InwardDocument.findOne({
-    ...scoped(req),
-    batchId: batch._id,
-    studentId: data.studentId,
-    documentType: batch.documentType,
-  }).lean();
-
-  if (!existing) {
-    throw ApiError.notFound('Expected student document not found');
+  const student = await findScopedOr404(req, Student, data.studentId, 'student');
+  if (
+    student.deletedAt ||
+    String(student.courseId) !== String(batch.courseId) ||
+    String(student.universityId) !== String(batch.universityId)
+  ) {
+    throw ApiError.badRequest('Student does not belong to this batch');
   }
 
   const updateFields = {
@@ -68,23 +63,48 @@ export async function createReceipt(req, batchId, data) {
     };
   }
 
+  // Atomic status check and update to prevent race conditions (INW-4 / SEC-17)
   const document = await InwardDocument.findOneAndUpdate(
     {
       ...scoped(req),
-      _id: existing._id,
+      batchId: batch._id,
+      studentId: data.studentId,
+      documentType: batch.documentType,
       status: DOCUMENT_STATUSES.EXPECTED,
     },
-    { $set: updateFields },
-    { new: true },
+    {
+      $set: updateFields,
+    },
+    {
+      returnDocument: 'before',
+    },
   );
 
   if (!document) {
+    const existing = await InwardDocument.findOne({
+      ...scoped(req),
+      batchId: batch._id,
+      studentId: data.studentId,
+      documentType: batch.documentType,
+    });
+    if (!existing) {
+      throw ApiError.notFound('Expected student document not found');
+    }
     throw ApiError.conflict('This document is not in Expected status');
   }
 
-  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, document._id, existing, document);
+  const before = document.toObject();
+  const after = {
+    ...before,
+    ...updateFields,
+  };
 
-  return document;
+  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, document._id, before, after);
+
+  return InwardDocument.findOne({
+    ...scoped(req),
+    _id: document._id,
+  }).lean();
 }
 
 // API 7: Update received document details
@@ -129,32 +149,46 @@ export async function updateReceipt(req, batchId, receiptId, changes) {
 // API 8: Receive a previously missing document in a later batch
 export async function receiveMissing(req, newBatchId, missingId, data) {
   const newBatch = await findScopedOr404(req, InwardBatch, newBatchId, 'inward batch');
+  const document = await findScopedOr404(req, InwardDocument, missingId, ENTITY);
 
-  const existing = await findScopedOr404(req, InwardDocument, missingId, ENTITY);
-
-  if (existing.status !== DOCUMENT_STATUSES.NOT_RECEIVED) {
+  if (document.status !== DOCUMENT_STATUSES.NOT_RECEIVED) {
     throw ApiError.conflict('This document is not marked as missing');
   }
-
-  if (existing.documentType !== newBatch.documentType) {
+  if (document.documentType !== newBatch.documentType) {
     throw ApiError.badRequest('Document type does not match the new inward batch');
   }
 
-  const origBatch = await InwardBatch.findOne({
-    ...scoped(req),
-    _id: existing.batchId,
-  })
-    .select('courseId universityId')
-    .lean();
+  const originalBatch = await findScopedOr404(
+    req,
+    InwardBatch,
+    document.batchId,
+    'original inward batch',
+  );
+  const sameExamSession =
+    originalBatch.examSession?.month === newBatch.examSession?.month &&
+    originalBatch.examSession?.year === newBatch.examSession?.year;
 
   if (
-    !origBatch ||
-    String(origBatch.courseId) !== String(newBatch.courseId) ||
-    String(origBatch.universityId) !== String(newBatch.universityId)
+    String(originalBatch.courseId) !== String(newBatch.courseId) ||
+    String(originalBatch.universityId) !== String(newBatch.universityId) ||
+    originalBatch.examTerm !== newBatch.examTerm ||
+    !sameExamSession
   ) {
-    throw ApiError.badRequest('Course or university does not match the new inward batch');
+    throw ApiError.badRequest(
+      'The new inward batch must match the original course, university and exam term/session',
+    );
   }
 
+  const student = await findScopedOr404(req, Student, document.studentId, 'student');
+  if (
+    student.deletedAt ||
+    String(student.courseId) !== String(newBatch.courseId) ||
+    String(student.universityId) !== String(newBatch.universityId)
+  ) {
+    throw ApiError.badRequest('Student does not belong to the new inward batch');
+  }
+
+  const before = document.toObject();
   const updateFields = {
     status: DOCUMENT_STATUSES.IN_CUSTODY,
     receivedInBatchId: newBatch._id,
@@ -162,11 +196,7 @@ export async function receiveMissing(req, newBatchId, missingId, data) {
     custodyDate: new Date(),
     updatedBy: req.user.id,
   };
-
-  if (data.documentSerialNo !== undefined) {
-    updateFields.documentSerialNo = data.documentSerialNo;
-  }
-
+  if (data.documentSerialNo !== undefined) updateFields.documentSerialNo = data.documentSerialNo;
   if (data.storageLocation) {
     updateFields.storageLocation = {
       almirah: data.storageLocation.almirah ?? '',
@@ -174,49 +204,34 @@ export async function receiveMissing(req, newBatchId, missingId, data) {
     };
   }
 
-  const document = await InwardDocument.findOneAndUpdate(
-    {
-      ...scoped(req),
-      _id: existing._id,
-      status: DOCUMENT_STATUSES.NOT_RECEIVED,
-    },
+  // Compare-and-set: the missing record can be received only once.
+  const received = await InwardDocument.findOneAndUpdate(
+    { ...scoped(req), _id: document._id, status: DOCUMENT_STATUSES.NOT_RECEIVED },
     { $set: updateFields },
-    { new: true },
+    { returnDocument: 'after', runValidators: true },
   );
-
-  if (!document) {
-    throw ApiError.conflict('This document was already updated');
+  if (!received) {
+    throw ApiError.conflict('This missing document has already been received or changed');
   }
 
-  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, document._id, existing, document);
-
-  return document;
+  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, received._id, before, received);
+  return received;
 }
 
 // API 11: Update missing document details
 
 export async function updateMissing(req, batchId, missingId, changes) {
   const batch = await findScopedOr404(req, InwardBatch, batchId, 'inward batch');
+  const document = await findScopedOr404(req, InwardDocument, missingId, ENTITY);
 
-  const document = await InwardDocument.findOne({
-    ...scoped(req),
-    _id: missingId,
-    batchId: batch._id,
-  });
-
-  if (!document) {
+  if (String(document.batchId) !== String(batch._id)) {
     throw ApiError.notFound('Document not found in this batch');
   }
-
-  if (
-    document.status !== DOCUMENT_STATUSES.EXPECTED &&
-    document.status !== DOCUMENT_STATUSES.NOT_RECEIVED
-  ) {
-    throw ApiError.conflict('Only Expected or already missing documents can be updated');
+  if (document.status !== DOCUMENT_STATUSES.NOT_RECEIVED) {
+    throw ApiError.conflict('Only missing documents can be updated');
   }
 
   const before = document.toObject();
-
   const reason = changes.reason ?? document.missingDetails?.reason;
   const followUpDate = changes.followUpDate ?? document.missingDetails?.followUpDate;
   const otherReason = changes.otherReason ?? document.missingDetails?.otherReason ?? '';
@@ -224,25 +239,37 @@ export async function updateMissing(req, batchId, missingId, changes) {
   if (!reason || !followUpDate) {
     throw ApiError.badRequest('Reason and follow-up date are required');
   }
-
   if (reason === 'OTHER' && !otherReason.trim()) {
     throw ApiError.badRequest('Please provide otherReason when reason is OTHER');
   }
 
-  document.missingDetails = {
-    reason,
-    otherReason: reason === 'OTHER' ? otherReason : '',
-    followUpDate,
-  };
+  const updatedDocument = await InwardDocument.findOneAndUpdate(
+    {
+      ...scoped(req),
+      _id: document._id,
+      batchId: batch._id,
+      status: DOCUMENT_STATUSES.NOT_RECEIVED,
+    },
+    {
+      $set: {
+        status: DOCUMENT_STATUSES.NOT_RECEIVED,
+        missingDetails: {
+          reason,
+          otherReason: reason === 'OTHER' ? otherReason : '',
+          followUpDate,
+        },
+        updatedBy: req.user.id,
+      },
+    },
+    { returnDocument: 'after', runValidators: true },
+  );
 
-  document.status = DOCUMENT_STATUSES.NOT_RECEIVED;
-  document.updatedBy = req.user.id;
+  if (!updatedDocument) {
+    throw ApiError.conflict('This document status changed; reload and try again');
+  }
 
-  await document.save();
-
-  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, document._id, before, document);
-
-  return document;
+  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, updatedDocument._id, before, updatedDocument);
+  return updatedDocument;
 }
 
 // API 12: Get all pending/missing documents
@@ -330,71 +357,71 @@ export async function getById(req, id) {
 }
 
 // POST create a new inward batch
+
 export async function create(req, data) {
-  const scope = scoped(req);
-
-  // INW-3: Verify course and university affiliation belong to this institute
+  // 1. INW-3: Validate Course belongs to current institute
   const course = await Course.findOne({
-    ...scope,
+    ...scoped(req),
     _id: data.courseId,
-  })
-    .populate({
-      path: 'affiliationId',
-      match: scope,
-      select: 'universityId',
-    })
-    .lean();
+  }).lean();
 
-  if (!course || !course.affiliationId) {
+  if (!course) {
     throw ApiError.badRequest('Please correct the highlighted fields', [
       { field: 'courseId', message: 'Choose a course of this institute' },
     ]);
   }
 
-  const affiliationExists = await Affiliation.exists({
-    ...scope,
+  // 2. INW-3: Validate University is affiliated with this institute
+  const affiliation = await Affiliation.findOne({
+    ...scoped(req),
     universityId: data.universityId,
-  });
+  }).lean();
 
-  if (!affiliationExists) {
+  if (!affiliation) {
     throw ApiError.badRequest('Please correct the highlighted fields', [
       { field: 'universityId', message: 'Choose a university affiliated with this institute' },
     ]);
   }
 
+  // Verify course belongs to this university affiliation
+  if (String(course.affiliationId) !== String(affiliation._id)) {
+    throw ApiError.badRequest('Please correct the highlighted fields', [
+      { field: 'universityId', message: 'Course does not belong to this university' },
+    ]);
+  }
+
+  // 3. INW-3: If coveringLetterFileId is passed, verify it belongs to this institute
   if (data.coveringLetterFileId) {
     const fileExists = await File.exists({
-      ...scope,
+      ...scoped(req),
       _id: data.coveringLetterFileId,
     });
-
     if (!fileExists) {
       throw ApiError.badRequest('Please correct the highlighted fields', [
-        {
-          field: 'coveringLetterFileId',
-          message: 'Covering letter file not found in this institute',
-        },
+        { field: 'coveringLetterFileId', message: 'Choose a file of this institute' },
       ]);
     }
   }
 
-  const batch = await withTransaction(async (session) => {
-    const [createdBatch] = await InwardBatch.create(
+  // 4. INW-1 & INW-2: Create Batch, Expected Documents and Audit atomically in a transaction
+  const createdBatch = await withTransaction(async (session) => {
+    // a. Create the inward batch document
+    const [batch] = await InwardBatch.create(
       [
         {
           ...data,
-          ...scope,
           receivedBy: req.user.id,
           createdBy: req.user.id,
           updatedBy: req.user.id,
+          ...scoped(req), // scoped spread last so body cannot override tenant/institute
         },
       ],
-      { session, ordered: true },
+      { session },
     );
 
-    // INW-1: Create expected InwardDocument rows for all active students of this course & university
+    // b. INW-1: Find eligible students for this batch's course & university
     const students = await Student.find({
-      ...scope,
+      ...scoped(req),
       courseId: data.courseId,
       universityId: data.universityId,
       deletedAt: null,
@@ -403,57 +430,51 @@ export async function create(req, data) {
       .session(session)
       .lean();
 
+    // c. INW-1: Create an InwardDocument with status 'Expected' for each student
     if (students.length > 0) {
-      await InwardDocument.create(
-        students.map((student) => ({
-          ...scope,
-          batchId: createdBatch._id,
-          studentId: student._id,
-          documentType: createdBatch.documentType,
-          status: DOCUMENT_STATUSES.EXPECTED,
-          createdBy: req.user.id,
-          updatedBy: req.user.id,
-        })),
-        { session, ordered: true },
-      );
+      const documentRows = students.map((s) => ({
+        batchId: batch._id,
+        studentId: s._id,
+        documentType: batch.documentType,
+        status: DOCUMENT_STATUSES.EXPECTED,
+        createdBy: req.user.id,
+        updatedBy: req.user.id,
+        ...scoped(req),
+      }));
+
+      // Ordered: true as required by Mongoose inside transaction
+      await InwardDocument.create(documentRows, { session, ordered: true });
     }
 
-    // INW-2: Audit batch creation inside the same transaction
-    await audit(
-      req,
-      AUDIT_ACTIONS.CREATE,
-      'inward batch',
-      createdBatch._id,
-      null,
-      createdBatch,
-      session,
-    );
+    // d. INW-2: Audit log for batch creation
+    await audit(req, AUDIT_ACTIONS.CREATE, 'inward batch', batch._id, null, batch, session);
 
-    return createdBatch;
+    return batch;
   });
-
+  // 5. Return populated batch
   return InwardBatch.findOne({
-    _id: batch._id,
-    ...scope,
+    _id: createdBatch._id,
+    ...scoped(req),
   })
     .populate('universityId', 'name shortCode')
     .populate({
       path: 'receivedBy',
       select: 'name',
-      match: { tenantId: scope.tenantId },
+      match: { tenantId: req.scope.tenantId },
     })
     .lean();
 }
 
 // GET inward batch document counts
-export async function getCounts(req, id) {
-  await findScopedOr404(req, InwardBatch, id, 'inward batch');
 
-  const grouped = await InwardDocument.aggregate([
+export async function getCounts(req, id) {
+  const batch = await findScopedOr404(req, InwardBatch, id, 'inward batch');
+
+  const countsByStatus = await InwardDocument.aggregate([
     {
       $match: {
         ...scoped(req),
-        batchId: new mongoose.Types.ObjectId(String(id)),
+        batchId: batch._id,
       },
     },
     {
@@ -464,16 +485,24 @@ export async function getCounts(req, id) {
     },
   ]);
 
-  const byStatus = Object.fromEntries(grouped.map((g) => [g._id, g.count]));
+  const map = Object.fromEntries(countsByStatus.map((c) => [c._id, c.count]));
+
+  const expected = map[DOCUMENT_STATUSES.EXPECTED] || 0;
+  const received = map[DOCUMENT_STATUSES.IN_CUSTODY] || 0;
+  const missing = map[DOCUMENT_STATUSES.NOT_RECEIVED] || 0;
+  const issued = map[DOCUMENT_STATUSES.ISSUED] || 0;
+  const returnedToUniversity = map[DOCUMENT_STATUSES.RETURNED_TO_UNIVERSITY] || 0;
+  const cancelled = map[DOCUMENT_STATUSES.CANCELLED] || 0;
+  const total = expected + received + missing + issued + returnedToUniversity + cancelled;
 
   return {
-    expected: byStatus[DOCUMENT_STATUSES.EXPECTED] ?? 0,
-    received: byStatus[DOCUMENT_STATUSES.IN_CUSTODY] ?? 0,
-    missing: byStatus[DOCUMENT_STATUSES.NOT_RECEIVED] ?? 0,
-    issued: byStatus[DOCUMENT_STATUSES.ISSUED] ?? 0,
-    returnedToUniversity: byStatus[DOCUMENT_STATUSES.RETURNED_TO_UNIVERSITY] ?? 0,
-    cancelled: byStatus[DOCUMENT_STATUSES.CANCELLED] ?? 0,
-    total: grouped.reduce((sum, g) => sum + g.count, 0),
+    expected,
+    received,
+    missing,
+    issued,
+    returnedToUniversity,
+    cancelled,
+    total,
   };
 }
 
@@ -482,8 +511,9 @@ export async function markDocumentMissing(req, batchId, data) {
   // 1. Find the batch inside the selected institute
   const batch = await findScopedOr404(req, InwardBatch, batchId, 'inward batch');
 
-  // 2. Find the student inside the selected institute (audited on cross-institute probe)
+  // 2. SEC-19: Find the student using findScopedOr404 to ensure access-denied is audited
   const student = await findScopedOr404(req, Student, data.studentId, 'student');
+  if (student.deletedAt) throw ApiError.notFound('Student not found');
 
   // 3. Verify student's course and university match the batch
   if (
@@ -493,58 +523,68 @@ export async function markDocumentMissing(req, batchId, data) {
     throw ApiError.badRequest('Student does not belong to this batch');
   }
 
-  // 4. Find the existing document record
-  const documentFilter = {
-    ...scoped(req),
-    batchId: batch._id,
-    studentId: student._id,
-    documentType: batch.documentType,
+  const updateFields = {
+    status: DOCUMENT_STATUSES.NOT_RECEIVED,
+    missingDetails: {
+      reason: data.reason,
+      otherReason: data.reason === 'OTHER' ? data.otherReason : '',
+      followUpDate: data.followUpDate,
+    },
+    updatedBy: req.user.id,
   };
 
-  const existing = await InwardDocument.findOne(documentFilter).lean();
-
-  if (!existing) {
-    throw ApiError.notFound('Expected document record not found');
-  }
-
-  // 5. Atomically update only if status is still Expected
+  // 4. INW-4 / SEC-17: Atomic findOneAndUpdate to prevent status change race condition
   const document = await InwardDocument.findOneAndUpdate(
     {
       ...scoped(req),
-      _id: existing._id,
+      batchId: batch._id,
+      studentId: student._id,
+      documentType: batch.documentType,
       status: DOCUMENT_STATUSES.EXPECTED,
     },
     {
-      $set: {
-        status: DOCUMENT_STATUSES.NOT_RECEIVED,
-        missingDetails: {
-          reason: data.reason,
-          otherReason: data.reason === 'OTHER' ? data.otherReason : '',
-          followUpDate: data.followUpDate,
-        },
-        updatedBy: req.user.id,
-      },
+      $set: updateFields,
     },
-    { new: true },
+    {
+      returnDocument: 'before',
+    },
   );
 
   if (!document) {
+    const existing = await InwardDocument.findOne({
+      ...scoped(req),
+      batchId: batch._id,
+      studentId: student._id,
+      documentType: batch.documentType,
+    });
+    if (!existing) {
+      throw ApiError.notFound('Expected document record not found');
+    }
     throw ApiError.conflict(
       `Document cannot be marked missing because its current status is ${existing.status}`,
     );
   }
 
-  // 6. Write audit log
-  await audit(req, AUDIT_ACTIONS.UPDATE, DOCUMENT_ENTITY, document._id, existing, document);
+  const before = document.toObject();
+  const after = {
+    ...before,
+    ...updateFields,
+  };
 
-  // 7. Return updated document with student details
-  await document.populate({
-    path: 'studentId',
-    select: 'name rollNo scholarNo enrollmentNo',
-    match: { tenantId: req.scope.tenantId },
-  });
+  // 5. Write audit log
+  await audit(req, AUDIT_ACTIONS.UPDATE, DOCUMENT_ENTITY, document._id, before, after);
 
-  return document;
+  // 6. Return updated document with student details
+  return InwardDocument.findOne({
+    ...scoped(req),
+    _id: document._id,
+  })
+    .populate({
+      path: 'studentId',
+      select: 'name rollNo scholarNo enrollmentNo',
+      match: { tenantId: req.scope.tenantId },
+    })
+    .lean();
 }
 
 // GET all missing documents for an inward batch

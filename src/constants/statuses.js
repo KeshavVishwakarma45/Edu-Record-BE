@@ -35,6 +35,12 @@ export const STUDENT_STATUSES = Object.freeze({
 
 export const STUDENT_STATUS_LIST = Object.values(STUDENT_STATUSES);
 
+export const STUDENT_MANUAL_STATUS_LIST = Object.freeze([
+  STUDENT_STATUSES.STUDYING,
+  STUDENT_STATUSES.PASSED_OUT,
+  STUDENT_STATUSES.LEFT,
+]);
+
 // User account status. An invited user has no password until they open the invite link.
 export const USER_STATUSES = Object.freeze({
   INVITED: 'Invited',

@@ -12,6 +12,7 @@ import * as storage from '../../utils/storage.js';
 import { Student } from './student.model.js';
 import { Course } from '../courses/course.model.js';
 import { TC } from '../tc/tc.model.js';
+import { ACTIVE_TC_STATUSES, TC_STATUSES } from '../../constants/tcStatuses.js';
 import { ClearanceApplication } from '../clearance/clearanceApplication.model.js';
 import { ClearanceItem } from '../clearance/clearanceItem.model.js';
 import { InwardBatch, InwardDocument } from '../inward/inward.model.js';
@@ -20,7 +21,7 @@ import { Handover } from '../documents/handover.model.js';
 import { COURSE_PATTERNS } from '../../constants/coursePatterns.js';
 import { CATEGORIES } from '../../constants/categories.js';
 import { GENDERS } from '../../constants/genders.js';
-import { STUDENT_STATUSES } from '../../constants/statuses.js';
+import { STUDENT_STATUSES, STUDENT_MANUAL_STATUS_LIST } from '../../constants/statuses.js';
 
 import { studentImportRowSchema } from './student.validation.js';
 
@@ -115,6 +116,24 @@ export async function list(req) {
   );
 
   return { rows: enrichedRows, meta: { page, limit, total } };
+}
+
+// Distinct batch values for the Student List filter.
+export async function listBatches(req) {
+  const filter = {
+    ...scoped(req),
+    deletedAt: null,
+    batch: { $nin: ['', null] },
+    ...(req.query.courseId ? { courseId: req.query.courseId } : {}),
+  };
+
+  const batches = await Student.distinct('batch', filter);
+
+  return {
+    batches: batches
+      .filter(Boolean)
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
+  };
 }
 
 // Get Single Student
@@ -881,7 +900,13 @@ export async function remove(req, studentId) {
     // Sequentially check all dependent collections within the same transaction session.
     // If any dependent record exists (including concurrent creations), throw 409 to abort & roll back.
     const dependencyChecks = [
-      TC.exists({ ...scope, studentId }).session(session),
+      TC.exists({
+        ...scope,
+        studentId,
+        status: {
+          $in: [...ACTIVE_TC_STATUSES, TC_STATUSES.ISSUED],
+        },
+      }).session(session),
       ClearanceApplication.exists({ ...scope, studentId }).session(session),
       ClearanceItem.exists({ ...scope, studentId }).session(session),
       InwardDocument.exists({ ...scope, studentId }).session(session),
@@ -926,6 +951,9 @@ export async function remove(req, studentId) {
 
 // Update existing student's status
 export async function updateStatus(req, studentId, status) {
+  if (!STUDENT_MANUAL_STATUS_LIST.includes(status)) {
+    throw ApiError.badRequest('Invalid student status');
+  }
   // Audited scoped lookup so cross-institute probes log ACCESS_DENIED_RECORD.
   await getActiveStudent(req, studentId);
 
@@ -940,6 +968,7 @@ export async function updateStatus(req, studentId, status) {
       throw ApiError.notFound('Student not found');
     }
 
+    // Prevent status changes after a Transfer Certificate has been issued.
     if (student.status === STUDENT_STATUSES.TC_ISSUED) {
       throw ApiError.conflict('Cannot change status after a Transfer Certificate has been issued');
     }

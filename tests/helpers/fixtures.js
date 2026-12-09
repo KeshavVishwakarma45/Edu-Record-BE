@@ -80,6 +80,7 @@ export async function createWorld() {
   const users = {
     ssismPrincipal: await makeUser('principal@ssism.test', [['SSISM', 'Principal']]),
     ssismTcClerk: await makeUser('tcclerk@ssism.test', [['SSISM', 'TC Clerk']]),
+    ssecTcClerk: await makeUser('tcclerk@ssec.test', [['SSEC', 'TC Clerk']]),
     ssismAdmin: await makeUser('admin@ssism.test', [['SSISM', 'Admin']]),
     admin: await makeUser('admin@singaji.test', [
       ['SSISM', 'Admin'],

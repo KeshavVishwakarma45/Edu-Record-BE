@@ -1,15 +1,14 @@
 import Joi from 'joi';
 import { objectId, listQuery, mobile, dateOnly } from '../../utils/validators.js';
-import { STUDENT_STATUSES, STUDENT_STATUS_LIST } from '../../constants/statuses.js';
+import {
+  STUDENT_STATUSES,
+  STUDENT_STATUS_LIST,
+  STUDENT_MANUAL_STATUS_LIST,
+} from '../../constants/statuses.js';
 import { GENDER_LIST } from '../../constants/genders.js';
 import { CATEGORY_LIST } from '../../constants/categories.js';
 
 // Manual status updates and imports cannot set or undo TC_ISSUED; only TC issue sets it.
-const MANUAL_STUDENT_STATUS_LIST = [
-  STUDENT_STATUSES.STUDYING,
-  STUDENT_STATUSES.PASSED_OUT,
-  STUDENT_STATUSES.LEFT,
-];
 
 const noFormulaPrefix = (value, helpers) => {
   if (typeof value === 'string' && /^[=+\-@]/.test(value.trim())) {
@@ -77,7 +76,7 @@ export const studentImportRowSchema = Joi.object({
   batch: safeText(0, 30).allow(''),
   previousSchool: safeText(0, 150).allow(''),
   status: Joi.string()
-    .valid(...MANUAL_STUDENT_STATUS_LIST)
+    .valid(...STUDENT_MANUAL_STATUS_LIST)
     .empty('')
     .default(STUDENT_STATUSES.STUDYING),
 })
@@ -118,7 +117,7 @@ export const createStudentSchema = Joi.object({
 // Student Status Update
 export const updateStudentStatusSchema = Joi.object({
   status: Joi.string()
-    .valid(...MANUAL_STUDENT_STATUS_LIST)
+    .valid(...STUDENT_MANUAL_STATUS_LIST)
     .required(),
 }).unknown(false);
 

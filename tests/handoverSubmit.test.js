@@ -21,7 +21,6 @@ const app = createApp();
 
 let world;
 let student;
-let batch;
 let headers;
 const createdFiles = [];
 
@@ -33,15 +32,30 @@ const scope = () => ({
   instituteId: world.institutes.ssism._id,
 });
 
-async function createDocuments(statuses) {
-  return InwardDocument.create(
-    statuses.map((status) => ({
-      ...scope(),
-      batchId: batch._id,
-      studentId: student._id,
-      documentType: 'Marksheet',
-      status,
-    })),
+async function createDocuments(statuses, prefix) {
+  return Promise.all(
+    statuses.map(async (status, index) => {
+      const documentType = index === 0 ? 'Marksheet' : 'Provisional';
+      const batch = await InwardBatch.create({
+        ...scope(),
+        universityId: world.affiliations.SSISM.universityId,
+        courseId: world.courses.SSISM._id,
+        examTerm: 'Annual',
+        examSession: { month: 5, year: 2026 },
+        documentType,
+        receivedDate: new Date('2026-05-01'),
+        receivedBy: world.users.ssismAdmin._id,
+      });
+
+      return InwardDocument.create({
+        ...scope(),
+        batchId: batch._id,
+        studentId: student._id,
+        documentType,
+        documentSerialNo: `${prefix}-${index + 1}`,
+        status,
+      });
+    }),
   );
 }
 
@@ -115,25 +129,13 @@ beforeAll(async () => {
     admissionDate: '2024-07-15',
   });
 
-  headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
-
-  batch = await InwardBatch.create({
-    ...scope(),
-    universityId: world.affiliations.SSISM.universityId,
-    courseId: world.courses.SSISM._id,
-    examTerm: 'Sem 1',
-    examSession: { month: 5, year: 2026 },
-    documentType: 'Marksheet',
-    receivedDate: new Date(),
-    receivedBy: world.users.ssismAdmin._id,
-  });
+  headers = await headersFor(app, world.users.ssismTcClerk, world.institutes.ssism);
 });
 
 afterAll(async () => {
   for (const file of createdFiles) {
     await remove(file).catch(() => {});
   }
-
   await stopDb();
 });
 
@@ -162,7 +164,7 @@ test('submits handover for multiple documents successfully', async () => {
   }).lean();
 
   expect(handover).toBeTruthy();
-  expect(String(handover.issuedBy)).toBe(String(world.users.ssismAdmin._id));
+  expect(String(handover.issuedBy)).toBe(String(world.users.ssismTcClerk._id));
   expect(handover.handoverAt).toBeInstanceOf(Date);
 
   const updatedDocuments = await InwardDocument.find({
@@ -175,7 +177,7 @@ test('submits handover for multiple documents successfully', async () => {
   for (const document of updatedDocuments) {
     expect(document.status).toBe(DOCUMENT_STATUSES.ISSUED);
     expect(document.issuedAt).toBeInstanceOf(Date);
-    expect(String(document.issuedBy)).toBe(String(world.users.ssismAdmin._id));
+    expect(String(document.issuedBy)).toBe(String(world.users.ssismTcClerk._id));
   }
 
   const auditEntries = await AuditLog.find({
@@ -237,8 +239,12 @@ test('rejects a handover containing a document that is not in custody', async ()
     _id: { $in: documents.map((document) => document._id) },
   }).lean();
 
-  expect(unchangedDocuments[0].status).toBe(DOCUMENT_STATUSES.IN_CUSTODY);
-  expect(unchangedDocuments[1].status).toBe(DOCUMENT_STATUSES.EXPECTED);
+  const documentsById = new Map(
+    unchangedDocuments.map((document) => [String(document._id), document]),
+  );
+
+  expect(documentsById.get(String(documents[0]._id)).status).toBe(DOCUMENT_STATUSES.IN_CUSTODY);
+  expect(documentsById.get(String(documents[1]._id)).status).toBe(DOCUMENT_STATUSES.EXPECTED);
 });
 
 test('rolls back handover and document updates if audit creation fails', async () => {
@@ -294,4 +300,12 @@ test('rolls back handover and document updates if audit creation fails', async (
     expect(document.issuedAt).toBeNull();
     expect(document.issuedBy).toBeNull();
   }
+});
+test('blocks Super Admin from submitting a handover', async () => {
+  const superAdminHeaders = await headersFor(app, world.users.superAdmin, world.institutes.ssism);
+
+  const res = await request(app).post('/api/v1/handover').set(superAdminHeaders).send({});
+
+  expect(res.status).toBe(403);
+  expect(res.body.success).toBe(false);
 });

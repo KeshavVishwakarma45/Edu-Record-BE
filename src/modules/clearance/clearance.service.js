@@ -6,9 +6,12 @@ import { ClearanceItem } from './clearanceItem.model.js';
 import { AuditLog } from '../audit/auditLog.model.js';
 import { TC } from '../tc/tc.model.js';
 
-import { CLEARANCE_STATUSES } from '../../constants/clearanceStatuses.js';
+import {
+  CLEARANCE_STATUSES,
+  CLEARANCE_DISPLAY_STATUSES,
+} from '../../constants/clearanceStatuses.js';
 import { STUDENT_STATUSES } from '../../constants/statuses.js';
-import { TC_STATUSES } from '../../constants/tcStatuses.js';
+import { TC_STATUSES, ACTIVE_TC_STATUSES } from '../../constants/tcStatuses.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { PERMISSIONS } from '../../constants/permissions.js';
 
@@ -18,7 +21,42 @@ import { findScopedOr404 } from '../../utils/findScoped.js';
 import { withTransaction } from '../../utils/transaction.js';
 import { audit } from '../../utils/audit.js';
 import { searchFilter, sortOption, pageOptions } from '../../utils/listQuery.js';
+
 const ENTITY = 'clearance_application';
+
+async function lockTcForClearanceEdit(req, applicationId, session) {
+  const scope = scoped(req);
+
+  const approvedTc = await TC.exists({
+    ...scope,
+    clearanceApplicationId: applicationId,
+    status: { $in: [TC_STATUSES.APPROVED, TC_STATUSES.ISSUED] },
+  }).session(session);
+
+  if (approvedTc) {
+    throw ApiError.conflict('Clearance cannot be changed after its TC has been approved');
+  }
+
+  const activeTc = await TC.findOne({
+    ...scope,
+    clearanceApplicationId: applicationId,
+    status: { $in: ACTIVE_TC_STATUSES },
+  })
+    .select('_id status')
+    .session(session);
+
+  if (activeTc) {
+    const locked = await TC.findOneAndUpdate(
+      { ...scope, _id: activeTc._id, status: activeTc.status },
+      { $inc: { clearanceRevision: 1 } },
+      { session, returnDocument: 'after' },
+    );
+
+    if (!locked) {
+      throw ApiError.conflict('TC workflow changed while clearance was being updated');
+    }
+  }
+}
 
 // CLR-01 and CLR-02: Create TC application and department-wise clearance items.
 export async function createApplication(req, data) {
@@ -60,27 +98,40 @@ export async function createApplication(req, data) {
       if (existingApps.length > 0) {
         const closedTcApps = await TC.find({
           ...scope,
-          clearanceApplicationId: { $in: existingApps.map((a) => a._id) },
-          status: { $in: [TC_STATUSES.REJECTED, TC_STATUSES.CANCELLED] },
+          clearanceApplicationId: {
+            $in: existingApps.map((app) => app._id),
+          },
+          status: {
+            $in: [TC_STATUSES.REJECTED, TC_STATUSES.CANCELLED],
+          },
         })
           .distinct('clearanceApplicationId')
           .session(session);
+
         const closedSet = new Set(closedTcApps.map(String));
 
         const releasableIds = existingApps
-          .filter((a) => a.status !== 'CLOSED' && closedSet.has(String(a._id)))
-          .map((a) => a._id);
+          .filter((app) => app.status !== 'CLOSED' && closedSet.has(String(app._id)))
+          .map((app) => app._id);
 
         if (releasableIds.length > 0) {
           await ClearanceApplication.updateMany(
-            { ...scope, _id: { $in: releasableIds } },
-            { $set: { status: 'CLOSED', updatedBy: req.user.id } },
+            {
+              ...scope,
+              _id: { $in: releasableIds },
+            },
+            {
+              $set: {
+                status: 'CLOSED',
+                updatedBy: req.user.id,
+              },
+            },
             { session },
           );
         }
 
         const hasOpenApp = existingApps.some(
-          (a) => a.status !== 'CLOSED' && !closedSet.has(String(a._id)),
+          (app) => app.status !== 'CLOSED' && !closedSet.has(String(app._id)),
         );
         if (hasOpenApp) {
           throw ApiError.conflict(
@@ -118,8 +169,7 @@ export async function createApplication(req, data) {
 
       // Create one PENDING clearance item for every department.
       const itemData = departments.map((department) => ({
-        tenantId: req.scope.tenantId,
-        instituteId: req.scope.instituteId,
+        ...scope,
         applicationId: application._id,
         studentId: student._id,
         departmentId: department._id,
@@ -175,12 +225,12 @@ export async function createApplication(req, data) {
 // CLR-02: List clearance applications with student and department-wise status.
 export async function listApplications(req) {
   ensureNotDepartmentQueueOnly(req);
+
   const { search, sort, page, limit, studentId, fromDate, toDate } = req.query;
 
   const scope = scoped(req);
   const filter = { ...scope };
 
-  // Search student records by name, scholar number or roll number.
   if (search) {
     const matchingStudents = await Student.find({
       ...scope,
@@ -192,20 +242,14 @@ export async function listApplications(req) {
     const matchingStudentIds = matchingStudents.map((student) => student._id);
 
     if (matchingStudentIds.length === 0) {
-      return {
-        rows: [],
-        meta: { page, limit, total: 0 },
-      };
+      return { rows: [], meta: { page, limit, total: 0 } };
     }
 
     if (studentId) {
       const studentMatches = matchingStudentIds.some((id) => String(id) === String(studentId));
 
       if (!studentMatches) {
-        return {
-          rows: [],
-          meta: { page, limit, total: 0 },
-        };
+        return { rows: [], meta: { page, limit, total: 0 } };
       }
 
       filter.studentId = studentId;
@@ -224,24 +268,18 @@ export async function listApplications(req) {
 
   const { skip } = pageOptions(req.query);
 
-  // Fetch applications and total count using the same scoped filter.
   const [applications, total] = await Promise.all([
     ClearanceApplication.find(filter).sort(sortOption(sort)).skip(skip).limit(limit).lean(),
-
     ClearanceApplication.countDocuments(filter),
   ]);
 
   if (applications.length === 0) {
-    return {
-      rows: [],
-      meta: { page, limit, total },
-    };
+    return { rows: [], meta: { page, limit, total } };
   }
 
   const applicationIds = applications.map((application) => application._id);
   const studentIds = [...new Set(applications.map((application) => String(application.studentId)))];
 
-  // Fetch student details only for the current page.
   const students = await Student.find({
     ...scope,
     _id: { $in: studentIds },
@@ -251,14 +289,13 @@ export async function listApplications(req) {
 
   const studentMap = new Map(students.map((student) => [String(student._id), student]));
 
-  // Fetch department-wise clearance items for the current page.
   const clearanceItems = await ClearanceItem.find({
     ...scope,
     applicationId: { $in: applicationIds },
   })
     .populate({
       path: 'departmentId',
-      match: { tenantId: req.scope.tenantId },
+      match: { ...scope },
       select: 'name order mandatory',
     })
     .lean();
@@ -277,15 +314,9 @@ export async function listApplications(req) {
 
   const rows = applications.map((application) => {
     const student = studentMap.get(String(application.studentId)) ?? null;
-
     const items = itemsByApplication.get(String(application._id)) ?? [];
-
-    // Overall status is calculated by the backend.
-    const overallStatus = calculateOverallStatus(items);
-
     return {
       ...application,
-
       student: student
         ? {
             _id: student._id,
@@ -294,9 +325,7 @@ export async function listApplications(req) {
             rollNo: student.rollNo,
           }
         : null,
-
-      overallStatus,
-
+      overallStatus: calculateOverallStatus(items),
       departmentWiseStatus: items.map((item) => ({
         itemId: item._id,
         departmentId: item.departmentId?._id ?? item.departmentId,
@@ -309,13 +338,9 @@ export async function listApplications(req) {
     };
   });
 
-  return {
-    rows,
-    meta: { page, limit, total },
-  };
+  return { rows, meta: { page, limit, total } };
 }
 
-// Require a department assignment for department-in-charge operations.
 function getAssignedDepartmentIds(req) {
   const departmentIds = req.scope.departmentIds ?? [];
 
@@ -328,7 +353,6 @@ function getAssignedDepartmentIds(req) {
   return departmentIds;
 }
 
-// Department in-charge uses department-scoped APIs only.
 function ensureNotDepartmentQueueOnly(req) {
   const departmentIds = req.scope.departmentIds ?? [];
   const permissions = req.scope.permissions ?? [];
@@ -341,13 +365,26 @@ function ensureNotDepartmentQueueOnly(req) {
   }
 }
 
+function ensureSuperAdminReadOnly(req) {
+  if (req.user?.isSuperAdmin) {
+    throw ApiError.forbidden('Super Admin has view-only access to clearance');
+  }
+}
+
 // Accounts users can access institute-level Accounts operations.
 // Department In-charge users are restricted to their assigned department unless assigned to Accounts.
-async function ensureAccountsAccess(req) {
+async function ensureAccountsAccess(
+  req,
+  requiredPermissions = [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW, PERMISSIONS.CLEARANCE_ACCOUNTS_ACT],
+) {
   const departmentIds = req.scope.departmentIds ?? [];
   const permissions = req.scope.permissions ?? [];
 
-  if (!permissions.includes(PERMISSIONS.CLEARANCE_ACT)) {
+  const hasAccountsPermission = requiredPermissions.some((permission) =>
+    permissions.includes(permission),
+  );
+
+  if (!hasAccountsPermission) {
     throw ApiError.forbidden('Your role cannot manage institute-level Accounts operations');
   }
 
@@ -362,17 +399,11 @@ async function ensureAccountsAccess(req) {
     if (!isAccountsDeptOnly) {
       throw ApiError.forbidden('Your role cannot manage institute-level Accounts operations');
     }
-    return accountsDepartment;
-  }
-
-  if (!permissions.includes(PERMISSIONS.COURSE_READ)) {
-    throw ApiError.forbidden('Your role cannot manage institute-level Accounts operations');
   }
 
   return accountsDepartment;
 }
 
-// Recognize the Accounts department using its configured department name.
 const ACCOUNTS_DEPARTMENT_NAME = /^accounts?(?:[\s._-]*(?:department|dept))?[\s.]*$/i;
 
 function isAccountsDepartmentName(name) {
@@ -388,7 +419,6 @@ async function findAccountsDepartment(req) {
     .lean();
 }
 
-// Build a date range for list filters.
 function buildDateRange(fromDate, toDate) {
   const range = {};
 
@@ -409,7 +439,6 @@ function buildDateRange(fromDate, toDate) {
   return Object.keys(range).length ? range : null;
 }
 
-// Add student, application and department details to clearance item rows.
 async function enrichClearanceItems(req, items) {
   if (items.length === 0) return [];
 
@@ -420,15 +449,24 @@ async function enrichClearanceItems(req, items) {
   const departmentIds = [...new Set(items.map((item) => String(item.departmentId)))];
 
   const [students, applications, departments] = await Promise.all([
-    Student.find({ ...scope, _id: { $in: studentIds } })
+    Student.find({
+      ...scope,
+      _id: { $in: studentIds },
+    })
       .select('name scholarNo rollNo enrollmentNo')
       .lean(),
 
-    ClearanceApplication.find({ ...scope, _id: { $in: applicationIds } })
+    ClearanceApplication.find({
+      ...scope,
+      _id: { $in: applicationIds },
+    })
       .select('lastClassAttended leavingReason createdAt')
       .lean(),
 
-    Department.find({ ...scope, _id: { $in: departmentIds } })
+    Department.find({
+      ...scope,
+      _id: { $in: departmentIds },
+    })
       .select('name order mandatory')
       .lean(),
   ]);
@@ -479,11 +517,13 @@ export async function listDepartmentQueue(req) {
   }
 
   filter.departmentId = departmentId || { $in: assignedIds };
+
   if (status) {
     filter.status = status;
   }
 
   const dateRange = buildDateRange(dateFrom ?? fromDate, dateTo ?? toDate);
+
   if (dateRange) {
     filter.createdAt = dateRange;
   }
@@ -500,7 +540,9 @@ export async function listDepartmentQueue(req) {
       return { rows: [], meta: { page, limit, total: 0 } };
     }
 
-    filter.studentId = { $in: matchingStudents.map((student) => student._id) };
+    filter.studentId = {
+      $in: matchingStudents.map((student) => student._id),
+    };
   }
 
   const { skip } = pageOptions(req.query);
@@ -510,12 +552,12 @@ export async function listDepartmentQueue(req) {
     ClearanceItem.countDocuments(filter),
   ]);
 
-  const rows = await enrichClearanceItems(req, items);
-
-  return { rows, meta: { page, limit, total } };
+  return {
+    rows: await enrichClearanceItems(req, items),
+    meta: { page, limit, total },
+  };
 }
 
-// Department in-charge: count pending clearance items.
 export async function getDepartmentPendingCount(req) {
   const assignedIds = getAssignedDepartmentIds(req);
 
@@ -528,7 +570,6 @@ export async function getDepartmentPendingCount(req) {
   return { pendingCount };
 }
 
-// Department in-charge: fetch application details for assigned departments only.
 export async function getDepartmentApplicationDetails(req, clearanceApplicationId) {
   const assignedIds = getAssignedDepartmentIds(req);
   const scope = scoped(req);
@@ -612,10 +653,8 @@ export async function getDepartmentApplicationDetails(req, clearanceApplicationI
   };
 }
 
-// Department in-charge: list append-only clearance audit history.
 export async function listDepartmentHistory(req) {
   const assignedIds = getAssignedDepartmentIds(req);
-
   const { page, limit, studentId, status, dateFrom, dateTo } = req.query;
 
   const filter = {
@@ -628,8 +667,6 @@ export async function listDepartmentHistory(req) {
   };
 
   if (studentId) {
-    // Resolve the ID through the scoped Student model.
-    // AuditLog.after is Mixed, so nested ObjectId values need explicit resolution.
     const student = await Student.findOne({
       ...scoped(req),
       _id: studentId,
@@ -667,7 +704,6 @@ export async function listDepartmentHistory(req) {
       .skip(skip)
       .limit(limit)
       .lean(),
-
     AuditLog.countDocuments(filter),
   ]);
 
@@ -706,7 +742,6 @@ export async function listDepartmentHistory(req) {
   ]);
 
   const studentMap = new Map(students.map((student) => [String(student._id), student]));
-
   const departmentMap = new Map(
     departments.map((department) => [String(department._id), department]),
   );
@@ -714,22 +749,16 @@ export async function listDepartmentHistory(req) {
   const rows = logs.map((log) => {
     const previous = log.before ?? null;
     const current = log.after ?? null;
-
     const studentIdValue = current?.studentId ?? previous?.studentId;
-
     const departmentIdValue = current?.departmentId ?? previous?.departmentId;
-
     const actor = log.userId;
 
     return {
       historyId: log._id,
       clearanceItemId: log.entityId,
       action: log.action,
-
       student: studentMap.get(String(studentIdValue)) ?? null,
-
       department: departmentMap.get(String(departmentIdValue)) ?? null,
-
       previous: previous
         ? {
             status: previous.status ?? null,
@@ -737,7 +766,6 @@ export async function listDepartmentHistory(req) {
             amountDue: previous.amountDue ?? 0,
           }
         : null,
-
       current: current
         ? {
             status: current.status ?? null,
@@ -745,7 +773,6 @@ export async function listDepartmentHistory(req) {
             amountDue: current.amountDue ?? 0,
           }
         : null,
-
       performedBy: actor
         ? {
             id: actor._id,
@@ -753,20 +780,16 @@ export async function listDepartmentHistory(req) {
             email: actor.email,
           }
         : null,
-
       timestamp: log.at,
     };
   });
 
-  return {
-    rows,
-    meta: { page, limit, total },
-  };
+  return { rows, meta: { page, limit, total } };
 }
 
 // CLR-05: Accounts can view only Accounts Department audit history.
 export async function listAccountsHistory(req) {
-  const accountsDepartment = await ensureAccountsAccess(req);
+  const accountsDepartment = await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW]);
 
   const scope = scoped(req);
 
@@ -781,7 +804,6 @@ export async function listAccountsHistory(req) {
     'after.departmentId': accountsDepartment._id,
   };
 
-  // Optional student ID filter.
   let matchingStudents = null;
 
   if (studentId) {
@@ -799,7 +821,6 @@ export async function listAccountsHistory(req) {
     matchingStudents = [student];
   }
 
-  // Optional student name, scholar number or roll number search.
   if (search) {
     const searchedStudents = await Student.find({
       ...scope,
@@ -810,7 +831,6 @@ export async function listAccountsHistory(req) {
 
     if (matchingStudents) {
       const searchedIds = new Set(searchedStudents.map((student) => String(student._id)));
-
       matchingStudents = matchingStudents.filter((student) => searchedIds.has(String(student._id)));
     } else {
       matchingStudents = searchedStudents;
@@ -837,7 +857,7 @@ export async function listAccountsHistory(req) {
     filter.at = dateRange;
   }
 
-  const skip = (page - 1) * limit;
+  const { skip } = pageOptions(req.query);
 
   const [logs, total] = await Promise.all([
     AuditLog.find(filter)
@@ -850,7 +870,6 @@ export async function listAccountsHistory(req) {
       .skip(skip)
       .limit(limit)
       .lean(),
-
     AuditLog.countDocuments(filter),
   ]);
 
@@ -889,7 +908,6 @@ export async function listAccountsHistory(req) {
   ]);
 
   const studentMap = new Map(students.map((student) => [String(student._id), student]));
-
   const departmentMap = new Map(
     departments.map((department) => [String(department._id), department]),
   );
@@ -897,7 +915,6 @@ export async function listAccountsHistory(req) {
   const rows = logs.map((log) => {
     const previous = log.before ?? null;
     const current = log.after ?? null;
-
     const studentIdValue = current?.studentId ?? previous?.studentId;
     const departmentIdValue = current?.departmentId ?? previous?.departmentId;
     const actor = log.userId;
@@ -906,11 +923,8 @@ export async function listAccountsHistory(req) {
       historyId: log._id,
       clearanceItemId: log.entityId,
       action: log.action,
-
       student: studentMap.get(String(studentIdValue)) ?? null,
-
       department: departmentMap.get(String(departmentIdValue)) ?? null,
-
       previous: previous
         ? {
             status: previous.status ?? null,
@@ -918,7 +932,6 @@ export async function listAccountsHistory(req) {
             amountDue: previous.amountDue ?? 0,
           }
         : null,
-
       current: current
         ? {
             status: current.status ?? null,
@@ -926,7 +939,6 @@ export async function listAccountsHistory(req) {
             amountDue: current.amountDue ?? 0,
           }
         : null,
-
       performedBy: actor
         ? {
             id: actor._id,
@@ -934,46 +946,15 @@ export async function listAccountsHistory(req) {
             email: actor.email,
           }
         : null,
-
       timestamp: log.at,
     };
   });
 
-  return {
-    rows,
-    meta: { page, limit, total },
-  };
-}
-
-// Calculate one overall clearance status from department-wise statuses.
-function calculateOverallStatus(items) {
-  if (items.some((item) => item.status === CLEARANCE_STATUSES.NOT_CLEAR)) {
-    return CLEARANCE_STATUSES.NOT_CLEAR;
-  }
-
-  if (items.length === 0 || items.some((item) => item.status === CLEARANCE_STATUSES.PENDING)) {
-    return CLEARANCE_STATUSES.PENDING;
-  }
-
-  return CLEARANCE_STATUSES.CLEAR;
-}
-
-async function ensureApplicationNotLockedByTc(req, applicationId) {
-  const locked = await TC.exists({
-    ...scoped(req),
-    clearanceApplicationId: applicationId,
-    status: { $in: [TC_STATUSES.APPROVED, TC_STATUSES.ISSUED] },
-  });
-
-  if (locked) {
-    throw ApiError.conflict(
-      'Clearance cannot be modified after the linked Transfer Certificate is approved or issued',
-    );
-  }
+  return { rows, meta: { page, limit, total } };
 }
 
 // CLR-03: Department In-charge updates assigned clearance.
-// Accounts/Admin updates Accounts Department clearance only.
+// Accounts updates Accounts Department clearance only.
 export async function updateClearanceItem(req, itemId, changes) {
   ensureSuperAdminReadOnly(req);
 
@@ -983,7 +964,6 @@ export async function updateClearanceItem(req, itemId, changes) {
   let departmentFilter;
   let notFoundMessage;
 
-  // Department In-charge workflow.
   if (assignedIds.length > 0) {
     if (changes.amountDue !== undefined) {
       throw ApiError.forbidden('Only Accounts can update dues');
@@ -1002,7 +982,6 @@ export async function updateClearanceItem(req, itemId, changes) {
       throw ApiError.forbidden('Your assigned department is not available');
     }
 
-    // Accounts Department must be handled by Accounts only.
     if (isAccountsDepartmentName(assignedDepartment.name)) {
       throw ApiError.forbidden('Accounts Department clearance can only be processed by Accounts');
     }
@@ -1010,80 +989,109 @@ export async function updateClearanceItem(req, itemId, changes) {
     departmentFilter = { $in: departmentIds };
     notFoundMessage = 'Clearance item not found in your assigned department';
   } else {
-    // Accounts/Admin workflow.
-    const accountsDepartment = await ensureAccountsAccess(req);
+    // Accounts workflow.
+    const accountsDepartment = await ensureAccountsAccess(req, [
+      PERMISSIONS.CLEARANCE_ACCOUNTS_ACT,
+    ]);
 
     departmentFilter = accountsDepartment._id;
     notFoundMessage = 'Accounts clearance item not found in this institute';
   }
 
-  // Institute-scoped lookup prevents cross-institute updates.
-  const item = await ClearanceItem.findOne({
-    ...scope,
-    _id: itemId,
-    departmentId: departmentFilter,
-  });
+  return withTransaction(async (session) => {
+    const item = await ClearanceItem.findOne({
+      ...scope,
+      _id: itemId,
+      departmentId: departmentFilter,
+    }).session(session);
 
-  if (!item) {
-    // Audit cross-institute probes as ACCESS_DENIED_RECORD before returning 404.
-    await findScopedOr404(req, ClearanceItem, itemId, 'clearance_item');
-    throw ApiError.notFound(notFoundMessage);
-  }
+    if (!item) {
+      await findScopedOr404(req, ClearanceItem, itemId, 'clearance_item');
+      throw ApiError.notFound(notFoundMessage);
+    }
 
-  await ensureApplicationNotLockedByTc(req, item.applicationId);
+    await lockTcForClearanceEdit(req, item.applicationId, session);
 
-  const before = item.toObject();
+    const before = item.toObject();
 
-  const nextAmountDue = changes.amountDue !== undefined ? changes.amountDue : item.amountDue;
-  const nextStatus = changes.status ?? item.status;
-  const nextRemark = changes.remark !== undefined ? changes.remark : item.remark;
+    const nextAmountDue = changes.amountDue !== undefined ? changes.amountDue : item.amountDue;
 
-  if (changes.status === CLEARANCE_STATUSES.CLEAR && nextAmountDue > 0) {
-    throw ApiError.badRequest('Cannot mark clearance CLEAR while amountDue is greater than 0');
-  }
+    const nextStatus = changes.status ?? item.status;
+    const nextRemark = changes.remark !== undefined ? changes.remark : item.remark;
 
-  if (nextStatus === CLEARANCE_STATUSES.NOT_CLEAR && !nextRemark?.trim()) {
-    throw ApiError.badRequest('A reason is required when clearance is marked NOT_CLEAR');
-  }
+    if (changes.status === CLEARANCE_STATUSES.CLEAR && nextAmountDue > 0) {
+      throw ApiError.badRequest('Cannot mark clearance CLEAR while amountDue is greater than 0');
+    }
 
-  if (changes.status !== undefined) {
-    item.status = changes.status;
-  }
+    if (nextStatus === CLEARANCE_STATUSES.NOT_CLEAR && !nextRemark?.trim()) {
+      throw ApiError.badRequest('A reason is required when clearance is marked NOT_CLEAR');
+    }
 
-  if (changes.remark !== undefined) {
-    item.remark = changes.remark;
-  }
+    if (changes.status !== undefined) {
+      item.status = changes.status;
+    }
 
-  if (changes.amountDue !== undefined) {
-    item.amountDue = changes.amountDue;
-    if (changes.amountDue > 0 && item.status === CLEARANCE_STATUSES.CLEAR) {
-      item.status = CLEARANCE_STATUSES.NOT_CLEAR;
-      if (!item.remark?.trim()) {
-        item.remark = 'Outstanding dues pending';
+    if (changes.remark !== undefined) {
+      item.remark = changes.remark;
+    }
+
+    if (changes.amountDue !== undefined) {
+      item.amountDue = changes.amountDue;
+
+      if (changes.amountDue > 0 && item.status === CLEARANCE_STATUSES.CLEAR) {
+        item.status = CLEARANCE_STATUSES.NOT_CLEAR;
+
+        if (!item.remark?.trim()) {
+          item.remark = 'Outstanding dues pending';
+        }
+
+        item.statusUpdatedBy = req.user.id;
+        item.statusUpdatedAt = new Date();
       }
+    }
+
+    if (changes.status !== undefined || changes.remark !== undefined) {
       item.statusUpdatedBy = req.user.id;
       item.statusUpdatedAt = new Date();
     }
-  }
 
-  if (changes.status !== undefined || changes.remark !== undefined) {
-    item.statusUpdatedBy = req.user.id;
-    item.statusUpdatedAt = new Date();
-  }
+    item.updatedBy = req.user.id;
 
-  item.updatedBy = req.user.id;
+    await item.save({ session });
 
-  await item.save();
+    await audit(req, AUDIT_ACTIONS.UPDATE, 'clearance_item', item._id, before, item, session);
 
-  // Record status, amount and remark changes in audit history.
-  await audit(req, AUDIT_ACTIONS.UPDATE, 'clearance_item', item._id, before, item);
-
-  return item;
+    return item;
+  });
 }
 
-// CLR-04: Get one student's clearance profile and all applications.
+function calculateOverallStatus(items = []) {
+  if (!items.length) {
+    return CLEARANCE_STATUSES.PENDING;
+  }
+
+  if (items.some((item) => item.status === CLEARANCE_STATUSES.NOT_CLEAR)) {
+    return CLEARANCE_STATUSES.NOT_CLEAR;
+  }
+
+  if (items.some((item) => item.status === CLEARANCE_STATUSES.PENDING)) {
+    return CLEARANCE_STATUSES.PENDING;
+  }
+
+  if (items.some((item) => Number(item.amountDue ?? 0) > 0)) {
+    return CLEARANCE_STATUSES.NOT_CLEAR;
+  }
+
+  const allClear = items.every(
+    (item) => item.status === CLEARANCE_STATUSES.CLEAR && Number(item.amountDue ?? 0) === 0,
+  );
+
+  return allClear ? CLEARANCE_STATUSES.CLEAR : CLEARANCE_STATUSES.PENDING;
+}
+
 export async function getStudentClearance(req, studentId) {
   ensureNotDepartmentQueueOnly(req);
+
   const scope = scoped(req);
 
   await findScopedOr404(req, Student, studentId, 'student');
@@ -1108,7 +1116,9 @@ export async function getStudentClearance(req, studentId) {
 
   const items = await ClearanceItem.find({
     ...scope,
-    applicationId: { $in: applications.map((application) => application._id) },
+    applicationId: {
+      $in: applications.map((application) => application._id),
+    },
   }).lean();
 
   const enrichedItems = await enrichClearanceItems(req, items);
@@ -1151,24 +1161,36 @@ export async function getStudentClearance(req, studentId) {
   return { student, applications: result };
 }
 
-// CLR-05: Accounts can view outstanding dues from Accounts Department only.
+// CLR-05: Accounts can view outstanding dues across all departments.
 export async function listPendingDues(req) {
-  const accountsDepartment = await ensureAccountsAccess(req);
+  await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW]);
 
   const scope = scoped(req);
 
-  const { search, sort, page, limit, departmentId, fromDate, toDate } = req.query;
-
-  // Prevent Accounts users from selecting other department dues.
-  if (departmentId && String(departmentId) !== String(accountsDepartment._id)) {
-    throw ApiError.badRequest('Accounts users can only view Accounts Department dues');
-  }
+  const { search, sort, page, limit, departmentId, fromDate, toDate, includeZero, accountsStatus } =
+    req.query;
 
   const filter = {
     ...scope,
-    departmentId: accountsDepartment._id,
-    amountDue: { $gt: 0 },
+    amountDue: includeZero === true || includeZero === 'true' ? { $gte: 0 } : { $gt: 0 },
+    accountsStatus: accountsStatus || 'PENDING',
   };
+
+  // A requested department must belong to the selected institute.
+  if (departmentId) {
+    const department = await Department.findOne({
+      ...scope,
+      _id: departmentId,
+    })
+      .select('_id')
+      .lean();
+
+    if (!department) {
+      throw ApiError.notFound('Department not found in the selected institute');
+    }
+
+    filter.departmentId = department._id;
+  }
 
   const dateRange = buildDateRange(fromDate, toDate);
 
@@ -1203,74 +1225,84 @@ export async function listPendingDues(req) {
 
   const rows = await enrichClearanceItems(req, items);
 
-  return { rows, meta: { page, limit, total } };
+  return {
+    rows,
+    meta: { page, limit, total },
+  };
 }
 
-// CLR-05: Count outstanding dues in Accounts Department only.
+// CLR-05: Count outstanding dues across all departments.
 export async function getAccountsPendingCount(req) {
-  const accountsDepartment = await ensureAccountsAccess(req);
-
-  const scope = scoped(req);
+  await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW]);
 
   const pendingCount = await ClearanceItem.countDocuments({
-    ...scope,
-    departmentId: accountsDepartment._id,
+    ...scoped(req),
     amountDue: { $gt: 0 },
+    accountsStatus: 'PENDING',
   });
 
   return { pendingCount };
 }
 
-// Super Admin can monitor clearance data but cannot perform operational updates.
-function ensureSuperAdminReadOnly(req) {
-  if (req.user?.isSuperAdmin) {
-    throw ApiError.forbidden('Super Admin has view-only access to clearance');
-  }
-}
-// CLR-05: Accounts updates dues for Accounts Department only.
+// CLR-05: Accounts verifies and updates dues for any department
+// within the selected institute. Department status and remark remain separate.
 export async function updateClearanceDues(req, itemId, changes) {
   ensureSuperAdminReadOnly(req);
-  const accountsDepartment = await ensureAccountsAccess(req);
+  await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_ACT]);
 
   const scope = scoped(req);
 
-  const item = await ClearanceItem.findOne({
-    ...scope,
-    _id: itemId,
-    departmentId: accountsDepartment._id,
-  });
+  return withTransaction(async (session) => {
+    const item = await ClearanceItem.findOne({
+      ...scope,
+      _id: itemId,
+    }).session(session);
 
-  if (!item) {
-    await findScopedOr404(req, ClearanceItem, itemId, 'clearance_item');
-    throw ApiError.notFound('Accounts clearance item not found in this institute');
-  }
-
-  await ensureApplicationNotLockedByTc(req, item.applicationId);
-
-  const before = item.toObject();
-
-  item.amountDue = changes.amountDue;
-
-  if (changes.amountDue > 0 && item.status === CLEARANCE_STATUSES.CLEAR) {
-    item.status = CLEARANCE_STATUSES.NOT_CLEAR;
-    if (!item.remark?.trim() && !changes.remark?.trim()) {
-      item.remark = 'Outstanding dues pending';
+    if (!item) {
+      await findScopedOr404(req, ClearanceItem, itemId, 'clearance item');
+      throw ApiError.notFound('Clearance item not found in this institute');
     }
-    item.statusUpdatedBy = req.user.id;
-    item.statusUpdatedAt = new Date();
-  }
 
-  if (changes.remark !== undefined) {
-    item.remark = changes.remark;
-  }
+    await lockTcForClearanceEdit(req, item.applicationId, session);
 
-  item.updatedBy = req.user.id;
+    const before = item.toObject();
 
-  await item.save();
+    item.amountDue = changes.amountDue;
 
-  await audit(req, AUDIT_ACTIONS.UPDATE, 'clearance_item', item._id, before, item);
+    // Accounts verification is tracked independently from department clearance.
+    if (changes.remark !== undefined) {
+      item.accountsRemark = changes.remark;
+    }
 
-  return item;
+    // Zero dues do not automatically mean Accounts has verified a positive amount.
+    // A positive amount entered/confirmed by Accounts is marked VERIFIED.
+    if (changes.amountDue > 0) {
+      item.accountsStatus = 'VERIFIED';
+    }
+
+    item.accountsUpdatedBy = req.user.id;
+    item.accountsUpdatedAt = new Date();
+
+    // Preserve department clearance logic if a new outstanding amount is entered.
+    if (changes.amountDue > 0 && item.status === CLEARANCE_STATUSES.CLEAR) {
+      item.status = CLEARANCE_STATUSES.NOT_CLEAR;
+
+      if (!item.remark?.trim()) {
+        item.remark = 'Outstanding dues pending';
+      }
+
+      item.statusUpdatedBy = req.user.id;
+      item.statusUpdatedAt = new Date();
+    }
+
+    item.updatedBy = req.user.id;
+
+    await item.save({ session });
+
+    await audit(req, AUDIT_ACTIONS.UPDATE, 'clearance_item', item._id, before, item, session);
+
+    return item;
+  });
 }
 
 // CLR-4: Authorized write workflow to add missing mandatory department items to an open application.
@@ -1279,6 +1311,7 @@ export async function syncApplicationDepartments(req, clearanceApplicationId) {
 
   return withTransaction(async (session) => {
     const scope = scoped(req);
+
     const application = await ClearanceApplication.findOne({
       ...scope,
       _id: clearanceApplicationId,
@@ -1291,7 +1324,7 @@ export async function syncApplicationDepartments(req, clearanceApplicationId) {
       throw ApiError.notFound('Clearance application not found');
     }
 
-    await ensureApplicationNotLockedByTc(req, application._id);
+    await lockTcForClearanceEdit(req, application._id, session);
 
     const mandatoryDepartments = await Department.find({
       ...scope,
@@ -1310,19 +1343,21 @@ export async function syncApplicationDepartments(req, clearanceApplicationId) {
       .session(session)
       .lean();
 
-    const existingDeptIds = new Set(existingItems.map((i) => String(i.departmentId)));
-    const missing = mandatoryDepartments.filter((d) => !existingDeptIds.has(String(d._id)));
+    const existingDeptIds = new Set(existingItems.map((item) => String(item.departmentId)));
+    const missing = mandatoryDepartments.filter(
+      (department) => !existingDeptIds.has(String(department._id)),
+    );
 
     if (missing.length === 0) {
       return { addedCount: 0, addedItems: [] };
     }
 
     const createdItems = await ClearanceItem.create(
-      missing.map((dept) => ({
+      missing.map((department) => ({
         ...scope,
         applicationId: application._id,
         studentId: application.studentId,
-        departmentId: dept._id,
+        departmentId: department._id,
         status: CLEARANCE_STATUSES.PENDING,
         remark: '',
         amountDue: 0,
@@ -1338,7 +1373,7 @@ export async function syncApplicationDepartments(req, clearanceApplicationId) {
 
     return {
       addedCount: createdItems.length,
-      addedItems: createdItems.map((i) => i.toObject()),
+      addedItems: createdItems.map((item) => item.toObject()),
     };
   });
 }
@@ -1398,7 +1433,7 @@ export async function validateMandatoryClearances(req, studentId, applicationId,
   ]);
 
   const itemMap = new Map(allItems.map((item) => [String(item.departmentId), item]));
-  const mandatoryDeptIdSet = new Set(departments.map((d) => String(d._id)));
+  const mandatoryDeptIdSet = new Set(departments.map((department) => String(department._id)));
 
   const mandatoryDepartments = departments.map((department) => {
     const item = itemMap.get(String(department._id));
@@ -1406,7 +1441,7 @@ export async function validateMandatoryClearances(req, studentId, applicationId,
     return {
       departmentId: department._id,
       departmentName: department.name,
-      status: item?.status ?? 'MISSING',
+      status: item?.status ?? CLEARANCE_DISPLAY_STATUSES.MISSING,
       remark: item?.remark ?? '',
       amountDue: item?.amountDue ?? 0,
       isClear: item?.status === CLEARANCE_STATUSES.CLEAR && (item?.amountDue ?? 0) === 0,
@@ -1422,12 +1457,14 @@ export async function validateMandatoryClearances(req, studentId, applicationId,
   if (duesBlockingItems.length > 0) {
     const extraDepts = await Department.find({
       ...scope,
-      _id: { $in: duesBlockingItems.map((i) => i.departmentId) },
+      _id: { $in: duesBlockingItems.map((item) => item.departmentId) },
     })
       .select('name')
       .session(session)
       .lean();
-    const extraDeptMap = new Map(extraDepts.map((d) => [String(d._id), d.name]));
+    const extraDeptMap = new Map(
+      extraDepts.map((department) => [String(department._id), department.name]),
+    );
     duesDepartments = duesBlockingItems.map((item) => ({
       departmentId: item.departmentId,
       departmentName: extraDeptMap.get(String(item.departmentId)) ?? 'Department',
@@ -1448,7 +1485,8 @@ export async function validateMandatoryClearances(req, studentId, applicationId,
     studentId,
     clearanceApplicationId: application._id,
     mandatoryDepartmentCount: mandatoryDepartments.length,
-    clearedMandatoryDepartmentCount: mandatoryDepartments.filter((d) => d.isClear).length,
+    clearedMandatoryDepartmentCount: mandatoryDepartments.filter((department) => department.isClear)
+      .length,
     mandatoryDepartments,
     incompleteDepartments,
   };

@@ -32,11 +32,12 @@ const GUARDED_QUERIES = [
 export function tenantGuard(schema) {
   schema.pre(GUARDED_QUERIES, function checkTenantFilter() {
     if (this.getOptions().skipTenantGuard) return;
+
     const filter = this.getFilter();
+
     if (!filter || filter.tenantId === undefined || filter.tenantId === null) {
       throw new Error(
-        `tenantGuard: ${this.model.modelName}.${this.op}() was called without tenantId in the filter. ` +
-          'Build the filter from scoped(req).',
+        `tenantGuard: ${this.model.modelName}.${this.op}() was called without tenantId in the filter. Build the filter from scoped(req).`,
       );
     }
   });

@@ -23,6 +23,7 @@ import reportRoutes from './modules/reports/report.routes.js';
 import clearanceRoutes from './modules/clearance/clearance.routes.js';
 import tcRoutes from './modules/tc/tc.routes.js';
 import dashboardRoutes from './modules/dashboard/dashboard.routes.js';
+import resultRoutes from './modules/results/result.routes.js';
 // Builds the Express app. server.js starts it; tests use it directly with Supertest.
 export function createApp() {
   const app = express();
@@ -64,9 +65,10 @@ export function createApp() {
   api.use('/roles', roleRoutes);
   api.use('/users', userRoutes);
   api.use('/handover', handoverRoutes);
+  api.use('/inward-batches/pending', pendingRouter);
   api.use('/inward-batches', inwardRoutes);
-  api.use('/inward-pending', pendingRouter);
   api.use('/reports', reportRoutes);
+  api.use('/results', resultRoutes);
   api.use('/tcs', tcRoutes);
   api.use('/dashboard', dashboardRoutes);
 

@@ -59,7 +59,7 @@ afterAll(async () => {
 });
 
 test('uploads a signature image successfully', async () => {
-  const headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
+  const headers = await headersFor(app, world.users.ssismTcClerk, world.institutes.ssism);
 
   const res = await request(app)
     .post('/api/v1/handover/upload-signature')
@@ -92,7 +92,7 @@ test('uploads a signature image successfully', async () => {
 });
 
 test('uploads a signed receipt PDF successfully', async () => {
-  const headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
+  const headers = await headersFor(app, world.users.ssismTcClerk, world.institutes.ssism);
 
   const res = await request(app)
     .post('/api/v1/handover/upload-signature')
@@ -120,7 +120,7 @@ test('uploads a signed receipt PDF successfully', async () => {
 });
 
 test('rejects signature upload for a nonexistent student', async () => {
-  const headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
+  const headers = await headersFor(app, world.users.ssismTcClerk, world.institutes.ssism);
 
   const res = await request(app)
     .post('/api/v1/handover/upload-signature')
@@ -136,7 +136,7 @@ test('rejects signature upload for a nonexistent student', async () => {
 });
 
 test('rejects unsupported signature file types', async () => {
-  const headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
+  const headers = await headersFor(app, world.users.ssismTcClerk, world.institutes.ssism);
 
   const res = await request(app)
     .post('/api/v1/handover/upload-signature')
@@ -150,7 +150,7 @@ test('rejects unsupported signature file types', async () => {
   expect(res.status).toBe(400);
 });
 test('uploads a receiver photo successfully', async () => {
-  const headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
+  const headers = await headersFor(app, world.users.ssismTcClerk, world.institutes.ssism);
 
   const res = await request(app)
     .post('/api/v1/handover/upload-photo')
@@ -182,7 +182,7 @@ test('uploads a receiver photo successfully', async () => {
   expect(storedFile.mimeType).toBe('image/png');
 });
 test('uploads a receiver JPEG photo successfully', async () => {
-  const headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
+  const headers = await headersFor(app, world.users.ssismTcClerk, world.institutes.ssism);
 
   const res = await request(app)
     .post('/api/v1/handover/upload-photo')
@@ -207,7 +207,7 @@ test('uploads a receiver JPEG photo successfully', async () => {
   expect(storedFile.mimeType).toBe('image/jpeg');
 });
 test('rejects receiver photo upload when photo is missing', async () => {
-  const headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
+  const headers = await headersFor(app, world.users.ssismTcClerk, world.institutes.ssism);
 
   const res = await request(app)
     .post('/api/v1/handover/upload-photo')
@@ -218,7 +218,7 @@ test('rejects receiver photo upload when photo is missing', async () => {
   expect(res.body.success).toBe(false);
 });
 test('rejects WebP receiver photo uploads', async () => {
-  const headers = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
+  const headers = await headersFor(app, world.users.ssismTcClerk, world.institutes.ssism);
 
   const res = await request(app)
     .post('/api/v1/handover/upload-photo')
@@ -230,5 +230,28 @@ test('rejects WebP receiver photo uploads', async () => {
     });
 
   expect(res.status).toBe(400);
+  expect(res.body.success).toBe(false);
+});
+test('blocks Super Admin from uploading a signed receipt', async () => {
+  const headers = await headersFor(app, world.users.superAdmin, world.institutes.ssism);
+
+  const res = await request(app)
+    .post('/api/v1/handover/upload-signature')
+    .set(headers)
+    .field('studentId', String(student._id));
+
+  expect(res.status).toBe(403);
+  expect(res.body.success).toBe(false);
+});
+
+test('blocks Super Admin from uploading a receiver photo', async () => {
+  const headers = await headersFor(app, world.users.superAdmin, world.institutes.ssism);
+
+  const res = await request(app)
+    .post('/api/v1/handover/upload-photo')
+    .set(headers)
+    .field('studentId', String(student._id));
+
+  expect(res.status).toBe(403);
   expect(res.body.success).toBe(false);
 });

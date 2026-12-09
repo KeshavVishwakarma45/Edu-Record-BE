@@ -2,12 +2,12 @@ import mongoose from 'mongoose';
 
 import { tenantGuard } from '../../utils/tenantGuard.js';
 import { actorFields } from '../../utils/actorFields.js';
+import { TC_STATUSES, TC_STATUS_LIST, ACTIVE_TC_STATUSES } from '../../constants/tcStatuses.js';
 
 const { ObjectId, Mixed } = mongoose.Schema.Types;
 
 const tcSchema = new mongoose.Schema(
   {
-    // Institute and student
     tenantId: {
       type: ObjectId,
       ref: 'Tenant',
@@ -26,14 +26,20 @@ const tcSchema = new mongoose.Schema(
       required: true,
     },
 
-    // Link this TC to the exact clearance application
     clearanceApplicationId: {
       type: ObjectId,
       ref: 'ClearanceApplication',
       required: true,
     },
 
-    // TC draft details
+    // Incremented whenever linked clearance data changes while this TC is active.
+    // Clearance edits and Principal approval both write this document in a transaction.
+    clearanceRevision: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
     reasonForLeaving: {
       type: String,
       trim: true,
@@ -46,33 +52,24 @@ const tcSchema = new mongoose.Schema(
       default: '',
     },
 
-    // TC workflow
     status: {
       type: String,
-      enum: [
-        'draft',
-        'submitted', // legacy status
-        'pending_approval',
-        'approved',
-        'rejected',
-        'issued',
-      ],
-      default: 'draft',
+      enum: TC_STATUS_LIST,
+      default: TC_STATUSES.DRAFT,
       required: true,
     },
 
-    // TC numbering
     refNo: {
       type: String,
       default: null,
     },
 
     bookSerial: {
-      type: String,
+      type: Number,
       default: null,
+      min: 1,
     },
 
-    // Submission
     submittedBy: {
       type: ObjectId,
       ref: 'User',
@@ -84,7 +81,6 @@ const tcSchema = new mongoose.Schema(
       default: null,
     },
 
-    // Principal approval
     approvedBy: {
       type: ObjectId,
       ref: 'User',
@@ -96,7 +92,6 @@ const tcSchema = new mongoose.Schema(
       default: null,
     },
 
-    // Rejection
     rejectedBy: {
       type: ObjectId,
       ref: 'User',
@@ -114,7 +109,6 @@ const tcSchema = new mongoose.Schema(
       default: null,
     },
 
-    // Handover / issue
     handoverPhoto: {
       type: ObjectId,
       ref: 'File',
@@ -145,7 +139,25 @@ const tcSchema = new mongoose.Schema(
       default: null,
     },
 
-    // Immutable student and TC data captured at approval
+    cancelledBy: {
+      type: ObjectId,
+      ref: 'User',
+      default: null,
+    },
+
+    cancelledAt: {
+      type: Date,
+      default: null,
+    },
+
+    cancellationReason: {
+      type: String,
+      trim: true,
+      default: null,
+      maxlength: 500,
+    },
+
+    // Immutable student and TC data captured at approval.
     snapshot: {
       type: Mixed,
       default: null,
@@ -156,7 +168,16 @@ const tcSchema = new mongoose.Schema(
   },
 );
 
-// Fast institute-wise status queues
+// Only one active TC workflow may exist for a student at a time.
+tcSchema.index(
+  { tenantId: 1, instituteId: 1, studentId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { $or: ACTIVE_TC_STATUSES.map((status) => ({ status })) },
+  },
+);
+
+// Fast institute-wise status queues.
 tcSchema.index({
   tenantId: 1,
   instituteId: 1,
@@ -164,10 +185,17 @@ tcSchema.index({
   createdAt: -1,
 });
 
-// Tenant-level isolation
-tcSchema.plugin(tenantGuard);
+// Official numbers must never be reused within an institute.
+tcSchema.index(
+  { tenantId: 1, instituteId: 1, refNo: 1 },
+  { unique: true, partialFilterExpression: { refNo: { $type: 'string' } } },
+);
+tcSchema.index(
+  { tenantId: 1, instituteId: 1, bookSerial: 1 },
+  { unique: true, partialFilterExpression: { bookSerial: { $type: 'number' } } },
+);
 
-// Automatically manages createdBy and updatedBy
+tcSchema.plugin(tenantGuard);
 tcSchema.plugin(actorFields);
 
 export const TC = mongoose.model('TC', tcSchema);

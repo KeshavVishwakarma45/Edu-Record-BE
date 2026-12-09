@@ -12,6 +12,7 @@ import { GENDERS } from '../src/constants/genders.js';
 import { startDb, stopDb } from './helpers/db.js';
 import { createWorld, headersFor } from './helpers/fixtures.js';
 import { Department } from '../src/modules/institutes/department.model.js';
+
 const app = createApp();
 
 let world;
@@ -56,6 +57,7 @@ async function createStudent(instituteCode, scholarNo) {
     courseId: world.courses[instituteCode]._id,
   });
 }
+
 async function setRoleHeaders(user, role, departmentIds = []) {
   user.access[0].roleId = role._id;
   user.access[0].departmentIds = departmentIds;
@@ -64,6 +66,7 @@ async function setRoleHeaders(user, role, departmentIds = []) {
 
   return headersFor(app, user, world.institutes.ssism);
 }
+
 beforeAll(async () => {
   await startDb();
 
@@ -251,7 +254,10 @@ test('CLR-02 calculates overall status from department-wise statuses', async () 
   };
 
   await ClearanceItem.updateMany(itemFilter, {
-    $set: { status: 'CLEAR' },
+    $set: {
+      status: 'CLEAR',
+      amountDue: 0,
+    },
   });
 
   const clearResponse = await request(app)
@@ -261,6 +267,9 @@ test('CLR-02 calculates overall status from department-wise statuses', async () 
 
   expect(clearResponse.status).toBe(200);
   expect(clearResponse.body.data[0].overallStatus).toBe('CLEAR');
+  await ClearanceItem.updateMany(itemFilter, {
+    $set: { status: 'PENDING' },
+  });
 
   await ClearanceItem.updateMany(itemFilter, {
     $set: { status: 'NOT_CLEAR' },
@@ -273,6 +282,11 @@ test('CLR-02 calculates overall status from department-wise statuses', async () 
 
   expect(notClearResponse.status).toBe(200);
   expect(notClearResponse.body.data[0].overallStatus).toBe('NOT_CLEAR');
+
+  // Restore test data so later tests start with predictable statuses.
+  await ClearanceItem.updateMany(itemFilter, {
+    $set: { status: 'PENDING' },
+  });
 });
 
 test('CLR-02 does not expose applications from another institute', async () => {
@@ -424,17 +438,18 @@ test('Accounts can view and update pending dues, while department in-charge cann
 
   expect(pendingDues.status).toBe(200);
 
-  expect(pendingDues.body.data).toHaveLength(1);
-
-  expect(pendingDues.body.data.every((item) => item.departmentName === 'Accounts Department')).toBe(
-    true,
-  );
+  // Accounts reviews outstanding amounts entered by every department.
+  expect(pendingDues.body.data).toHaveLength(2);
 
   expect(pendingDues.body.data).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
         amountDue: 450,
         departmentName: 'Accounts Department',
+      }),
+      expect.objectContaining({
+        amountDue: 450,
+        departmentName: 'Sports',
       }),
     ]),
   );
@@ -444,7 +459,7 @@ test('Accounts can view and update pending dues, while department in-charge cann
     .set(accountsHeaders);
 
   expect(pendingCount.status).toBe(200);
-  expect(pendingCount.body.data.pendingCount).toBe(1);
+  expect(pendingCount.body.data.pendingCount).toBe(2);
 
   const forbiddenCount = await request(app)
     .get('/api/v1/clearance/accounts/pending-count')
@@ -465,12 +480,17 @@ test('Accounts can view and update pending dues, while department in-charge cann
 
   expect(forbiddenDuesUpdate.status).toBe(403);
 
-  const forbiddenSportsUpdate = await request(app)
+  // Accounts can verify the Sports amount entered by its department.
+  const sportsDuesUpdate = await request(app)
     .patch(`/api/v1/clearance/items/${sportsItem._id}/dues`)
     .set(accountsHeaders)
-    .send({ amountDue: 0 });
+    .send({
+      amountDue: 0,
+      remark: 'Sports dues settled',
+    });
 
-  expect(forbiddenSportsUpdate.status).toBe(404);
+  expect(sportsDuesUpdate.status).toBe(200);
+  expect(sportsDuesUpdate.body.data.accountsRemark).toBe('Sports dues settled');
 
   const update = await request(app)
     .patch(`/api/v1/clearance/items/${accountsItem._id}/dues`)
@@ -482,7 +502,7 @@ test('Accounts can view and update pending dues, while department in-charge cann
 
   expect(update.status).toBe(200);
   expect(update.body.data.amountDue).toBe(0);
-  expect(update.body.data.remark).toBe('Outstanding dues paid');
+  expect(update.body.data.accountsRemark).toBe('Outstanding dues paid');
 
   const afterUpdate = await request(app)
     .get('/api/v1/clearance/accounts/pending-dues')
@@ -498,6 +518,51 @@ test('Accounts can view and update pending dues, while department in-charge cann
 
   expect(countAfterPayment.status).toBe(200);
   expect(countAfterPayment.body.data.pendingCount).toBe(0);
+
+  // Accounts can still see zero-due records so the first amount can be entered.
+  const includeZeroDues = await request(app)
+    .get('/api/v1/clearance/accounts/pending-dues')
+    .query({ search: 'CLR001', includeZero: true })
+    .set(accountsHeaders);
+
+  expect(includeZeroDues.status).toBe(200);
+  expect(includeZeroDues.body.data).toEqual(
+    expect.arrayContaining([expect.objectContaining({ amountDue: 0 })]),
+  );
+
+  const zeroDueItem = includeZeroDues.body.data.find(
+    (item) => item.amountDue === 0 && item.accountsStatus === 'PENDING',
+  );
+
+  expect(zeroDueItem).toBeDefined();
+
+  // Accounts can enter the first amount on a zero-due department record.
+  const firstAmountUpdate = await request(app)
+    .patch(`/api/v1/clearance/items/${zeroDueItem._id}/dues`)
+    .set(accountsHeaders)
+    .send({
+      amountDue: 125,
+      remark: 'Initial amount entered by Accounts',
+    });
+
+  expect(firstAmountUpdate.status).toBe(200);
+  expect(firstAmountUpdate.body.data).toMatchObject({
+    amountDue: 125,
+    accountsStatus: 'VERIFIED',
+    accountsRemark: 'Initial amount entered by Accounts',
+  });
+
+  const persistedZeroDueUpdate = await ClearanceItem.findOne({
+    tenantId: world.tenantId,
+    instituteId: world.institutes.ssism._id,
+    _id: zeroDueItem._id,
+  }).lean();
+
+  expect(persistedZeroDueUpdate).toMatchObject({
+    amountDue: 125,
+    accountsStatus: 'VERIFIED',
+    accountsRemark: 'Initial amount entered by Accounts',
+  });
 });
 
 test('Accounts can process only Accounts Department clearance', async () => {
@@ -700,6 +765,23 @@ test('Department In-charge APIs are department-scoped and record history', async
     departmentId: world.departments.SSISM._id,
   });
 
+  await ClearanceItem.updateOne(
+    {
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+      _id: libraryItem._id,
+    },
+    {
+      $set: {
+        status: 'CLEAR',
+        amountDue: 0,
+      },
+    },
+  );
+
+  libraryItem.status = 'CLEAR';
+  libraryItem.amountDue = 0;
+
   // 1. Application details: only the assigned department is returned.
   const details = await request(app)
     .get(`/api/v1/clearance/applications/${application._id}`)
@@ -830,6 +912,18 @@ test('Department In-charge APIs are department-scoped and record history', async
       }),
     ]),
   );
+  // 10. Marking CLEAR should remove the previous remark.
+  const markClear = await request(app)
+    .patch(`/api/v1/clearance/items/${libraryItem._id}`)
+    .set(departmentHeaders)
+    .send({
+      status: 'CLEAR',
+      remark: '',
+    });
+
+  expect(markClear.status).toBe(200);
+  expect(markClear.body.data.status).toBe('CLEAR');
+  expect(markClear.body.data.remark).toBe('');
 });
 
 test('Department In-charge cannot access institute-wide applications or student profiles', async () => {

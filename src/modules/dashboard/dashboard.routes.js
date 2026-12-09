@@ -16,23 +16,25 @@ import * as controller from './dashboard.controller.js';
 
 const router = Router();
 
-const requireAnyDashboardPermission = requireAnyPermission(
+const DASHBOARD_READ_PERMISSIONS = [
   PERMISSIONS.INWARD_READ,
   PERMISSIONS.REPORT_VIEW,
+  PERMISSIONS.HANDOVER_ISSUE,
+  PERMISSIONS.HANDOVER_VIEW,
   PERMISSIONS.CLEARANCE_VIEW,
   PERMISSIONS.CLEARANCE_ACT,
   PERMISSIONS.TC_APPLY,
   PERMISSIONS.TC_READ,
   PERMISSIONS.TC_APPROVE,
   PERMISSIONS.TC_ISSUE,
-);
+];
 
 // 1. Dashboard summary
 router.get(
   '/summary',
   auth,
   tenantScope,
-  requireAnyDashboardPermission,
+  requireAnyPermission(...DASHBOARD_READ_PERMISSIONS),
   validate({ query: dashboardSummaryQuery }),
   controller.getSummary,
 );
@@ -42,7 +44,7 @@ router.get(
   '/attention',
   auth,
   tenantScope,
-  requireAnyDashboardPermission,
+  requireAnyPermission(...DASHBOARD_READ_PERMISSIONS),
   validate({ query: dashboardAttentionQuery }),
   controller.getAttention,
 );

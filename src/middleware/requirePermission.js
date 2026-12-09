@@ -38,3 +38,11 @@ export function requireSuperAdmin(req, _res, next) {
   }
   next();
 }
+
+// Blocks Super Admin from institute-level write operations.
+export function requireNotSuperAdmin(req, _res, next) {
+  if (req.user?.isSuperAdmin) {
+    return next(ApiError.forbidden('Super Admin has read-only access'));
+  }
+  next();
+}

@@ -1,6 +1,6 @@
 import Joi from 'joi';
 import { objectId, listQuery } from '../../utils/validators.js';
-import { INWARD_DOCUMENT_TYPES, MISSING_REASONS } from './inward.model.js';
+import { INWARD_DOCUMENT_TYPES, MISSING_REASONS } from '../../constants/inward.js';
 
 export const inwardBatchIdParams = Joi.object({
   id: objectId().required(),
@@ -82,7 +82,7 @@ export const markMissingDocumentSchema = Joi.object({
     .required(),
   otherReason: Joi.string()
     .trim()
-    .max(200)
+    .max(250)
     .when('reason', {
       is: 'OTHER',
       then: Joi.string().required().min(1),

@@ -4,7 +4,9 @@ import globals from 'globals';
 import prettier from 'eslint-config-prettier';
 
 export default [
-  { ignores: ['node_modules/**', 'coverage/**', 'uploads/**', '.local-db/**'] },
+  {
+    ignores: ['node_modules/**', 'coverage/**', 'uploads/**', '.local-db/**', 'Edu-Record-BE/**'],
+  },
 
   js.configs.recommended,
 
