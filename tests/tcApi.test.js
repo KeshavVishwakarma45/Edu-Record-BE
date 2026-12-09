@@ -655,6 +655,33 @@ describe('TC workflow safety', () => {
   });
 
   test('approval rechecks clearance and the approved detail stays on its snapshot', async () => {
+    // Reuse existing series if an earlier test has already configured them.
+    const refSeries = await request(app).post('/api/v1/tcs/series').set(ssismAdminHeaders).send({
+      kind: 'ref',
+      courseShortCode: 'BCA',
+      year: null,
+      nextNumber: 1,
+    });
+
+    if (refSeries.status === 409) {
+      expect(refSeries.body.success).toBe(false);
+      expect(refSeries.body.error.message).toBe('This TC number series is already configured');
+    } else {
+      expect(refSeries.status).toBe(201);
+    }
+
+    const serialSeries = await request(app).post('/api/v1/tcs/series').set(ssismAdminHeaders).send({
+      kind: 'serial',
+      year: null,
+      nextNumber: 1,
+    });
+
+    if (serialSeries.status === 409) {
+      expect(serialSeries.body.success).toBe(false);
+      expect(serialSeries.body.error.message).toBe('This TC number series is already configured');
+    } else {
+      expect(serialSeries.status).toBe(201);
+    }
     const student = await createStudent('SSISM', 'TC-SNAPSHOT-001');
 
     const clearanceRes = await request(app)
