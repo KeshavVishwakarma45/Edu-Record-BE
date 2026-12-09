@@ -27,6 +27,7 @@ import { studentImportRowSchema } from './student.validation.js';
 import { scoped } from '../../utils/scoped.js';
 import { findScopedOr404 } from '../../utils/findScoped.js';
 import { escapeRegex, searchFilter, sortOption, pageOptions } from '../../utils/listQuery.js';
+import { enrichStudentAcademicFields } from '../../utils/academicDisplay.js';
 import { withTransaction } from '../../utils/transaction.js';
 import { audit } from '../../utils/audit.js';
 
@@ -91,7 +92,7 @@ export async function list(req) {
   const [rows, total] = await Promise.all([
     Student.find(filter)
       .select(
-        'scholarNo enrollmentNo rollNo name fatherName courseId branch track batch semester status',
+        'scholarNo enrollmentNo rollNo name fatherName mobile courseId branch track batch semester academicYear status',
       )
       .sort(sortOption(sort))
       .skip(skip)
@@ -100,7 +101,7 @@ export async function list(req) {
     Student.countDocuments(filter),
   ]);
 
-  // Keep courseId as its existing ObjectId; expose course pattern/duration separately.
+  // Keep courseId as its existing ObjectId; expose course pattern/duration and formatted display.
   const courseIds = [...new Set(rows.map((row) => String(row.courseId)))];
   const courses = courseIds.length
     ? await Course.find({ ...scoped(req), _id: { $in: courseIds } })
@@ -109,16 +110,9 @@ export async function list(req) {
     : [];
   const courseMap = new Map(courses.map((course) => [String(course._id), course]));
 
-  const enrichedRows = rows.map((row) => {
-    const course = courseMap.get(String(row.courseId));
-    return {
-      ...row,
-      track: row.track ?? '',
-      semester: row.semester ?? null,
-      coursePattern: course?.pattern ?? null,
-      courseDuration: course?.duration ?? null,
-    };
-  });
+  const enrichedRows = rows.map((row) =>
+    enrichStudentAcademicFields(row, courseMap.get(String(row.courseId)) ?? null),
+  );
 
   return { rows: enrichedRows, meta: { page, limit, total } };
 }
@@ -135,13 +129,7 @@ export async function getById(req, id) {
     .lean();
 
   const result = student.toObject ? student.toObject() : student;
-  return {
-    ...result,
-    track: result.track ?? '',
-    semester: result.semester ?? null,
-    coursePattern: course?.pattern ?? null,
-    courseDuration: course?.duration ?? null,
-  };
+  return enrichStudentAcademicFields(result, course ?? null);
 }
 async function getActiveStudent(req, studentId) {
   const student = await findScopedOr404(req, Student, studentId, ENTITY);
@@ -628,10 +616,45 @@ function validateSemesterForCourse(course, semester) {
   return semester ?? null;
 }
 
+function validateAcademicYearForCourse(course, academicYear, semester = null) {
+  if (academicYear === undefined || academicYear === null) {
+    return null;
+  }
+
+  const maxYears =
+    course.pattern === COURSE_PATTERNS.SEMESTER ? Math.ceil(course.duration / 2) : course.duration;
+
+  if (academicYear > maxYears) {
+    throw ApiError.badRequest('Please correct the highlighted fields', [
+      {
+        field: 'academicYear',
+        message: `Academic year must be between 1 and ${maxYears} for this course`,
+      },
+    ]);
+  }
+
+  if (course.pattern === COURSE_PATTERNS.SEMESTER && semester !== undefined && semester !== null) {
+    const derivedYear = Math.ceil(semester / 2);
+    if (academicYear !== derivedYear) {
+      throw ApiError.badRequest('Please correct the highlighted fields', [
+        {
+          field: 'academicYear',
+          message: `Academic year must be ${derivedYear} for semester ${semester}`,
+        },
+      ]);
+    }
+    // Keep semester as the single source of truth in storage when semester is present.
+    return null;
+  }
+
+  return academicYear;
+}
+
 // Create a new student
 export async function create(req, data) {
   const { universityId, course } = await checkCourse(req, data.courseId);
   const semester = validateSemesterForCourse(course, data.semester);
+  const academicYear = validateAcademicYearForCourse(course, data.academicYear, semester);
 
   const existingScholar = await Student.exists({
     ...scoped(req),
@@ -661,6 +684,7 @@ export async function create(req, data) {
   const student = await Student.create({
     ...data,
     semester,
+    academicYear,
     universityId,
     ...scoped(req),
     createdBy: req.user.id,
@@ -716,6 +740,28 @@ export async function update(req, studentId, data) {
       ? changes.semester
       : existingStudent.semester;
     changes.semester = validateSemesterForCourse(course, semesterToKeep);
+  }
+
+  const hasAcademicYear = Object.prototype.hasOwnProperty.call(changes, 'academicYear');
+  if (
+    course.pattern === COURSE_PATTERNS.SEMESTER &&
+    changes.semester !== undefined &&
+    changes.semester !== null
+  ) {
+    if (hasAcademicYear && changes.academicYear !== undefined && changes.academicYear !== null) {
+      changes.academicYear = validateAcademicYearForCourse(
+        course,
+        changes.academicYear,
+        changes.semester,
+      );
+    } else {
+      changes.academicYear = null;
+    }
+  } else {
+    const yearToKeep = hasAcademicYear ? changes.academicYear : existingStudent.academicYear;
+    if (yearToKeep !== undefined && yearToKeep !== null) {
+      changes.academicYear = validateAcademicYearForCourse(course, yearToKeep, changes.semester);
+    }
   }
 
   // Empty enrollment number should be stored as null.
