@@ -134,6 +134,14 @@ const studentSchema = new mongoose.Schema(
       default: null,
     },
 
+    // Current academic year (1..12); used for year-wise courses or when semester is unavailable
+    academicYear: {
+      type: Number,
+      min: 1,
+      max: 12,
+      default: null,
+    },
+
     batch: {
       type: String,
       trim: true,

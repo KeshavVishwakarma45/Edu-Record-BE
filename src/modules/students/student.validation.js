@@ -107,6 +107,7 @@ export const createStudentSchema = Joi.object({
   branch: safeText(0, 100).allow('').default(''),
   track: safeText(0, 100).allow('').default(''),
   semester: Joi.number().integer().min(1).max(12).allow(null).default(null),
+  academicYear: Joi.number().integer().min(1).max(12).allow(null).default(null),
   batch: safeText(0, 30).allow('').default(''),
   previousSchool: safeText(0, 150).allow('').default(''),
 })
@@ -156,6 +157,8 @@ export const updateStudentSchema = Joi.object({
   track: safeText(0, 100).allow(''),
 
   semester: Joi.number().integer().min(1).max(12).allow(null),
+
+  academicYear: Joi.number().integer().min(1).max(12).allow(null),
 
   batch: safeText(0, 30).allow(''),
 
