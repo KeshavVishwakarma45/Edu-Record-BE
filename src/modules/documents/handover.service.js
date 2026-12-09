@@ -337,7 +337,9 @@ export async function listHandoverHistory(req) {
 
   const [handovers, total] = await Promise.all([
     Handover.find(filter)
-      .select('_id studentId documentIds receiverName receiverType issuedBy handoverAt status')
+      .select(
+        '_id studentId documentIds receiverName receiverType receiverMobile issuedBy handoverAt status',
+      )
       .sort({ handoverAt: -1, _id: -1 })
       .skip(skip)
       .limit(limit)
@@ -435,6 +437,7 @@ export async function listHandoverHistory(req) {
 
       receiverName: handover.receiverName,
       receiverType: handover.receiverType,
+      receiverMobile: handover.receiverMobile,
 
       issuingStaffId: String(handover.issuedBy),
       issuingStaffName: issuer?.name ?? null,
