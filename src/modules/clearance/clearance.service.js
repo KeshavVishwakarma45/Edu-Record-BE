@@ -411,6 +411,9 @@ function isAccountsDepartmentName(name) {
 }
 
 async function findAccountsDepartment(req) {
+  if (req.scope.allInstitutes && !req.query?.instituteId) {
+    throw ApiError.badRequest('Select an institute to access Accounts clearance');
+  }
   return Department.findOne({
     ...scoped(req),
     name: ACCOUNTS_DEPARTMENT_NAME,
@@ -500,6 +503,14 @@ async function enrichClearanceItems(req, items) {
   });
 }
 
+async function excludeClosedApplicationFilter(scope) {
+  const closedAppIds = await ClearanceApplication.find({
+    ...scope,
+    status: 'CLOSED',
+  }).distinct('_id');
+  return closedAppIds.length > 0 ? { applicationId: { $nin: closedAppIds } } : {};
+}
+
 // CLR-03: Department in-charge sees only their assigned department queue.
 export async function listDepartmentQueue(req) {
   const { search, sort, page, limit, status, departmentId, dateFrom, dateTo, fromDate, toDate } =
@@ -507,7 +518,10 @@ export async function listDepartmentQueue(req) {
 
   const assignedIds = getAssignedDepartmentIds(req);
   const scope = scoped(req);
-  const filter = { ...scope };
+  const filter = {
+    ...scope,
+    ...(await excludeClosedApplicationFilter(scope)),
+  };
 
   if (
     departmentId &&
@@ -560,9 +574,11 @@ export async function listDepartmentQueue(req) {
 
 export async function getDepartmentPendingCount(req) {
   const assignedIds = getAssignedDepartmentIds(req);
+  const scope = scoped(req);
 
   const pendingCount = await ClearanceItem.countDocuments({
-    ...scoped(req),
+    ...scope,
+    ...(await excludeClosedApplicationFilter(scope)),
     departmentId: { $in: assignedIds },
     status: CLEARANCE_STATUSES.PENDING,
   });
@@ -965,10 +981,6 @@ export async function updateClearanceItem(req, itemId, changes) {
   let notFoundMessage;
 
   if (assignedIds.length > 0) {
-    if (changes.amountDue !== undefined) {
-      throw ApiError.forbidden('Only Accounts can update dues');
-    }
-
     const departmentIds = getAssignedDepartmentIds(req);
 
     const assignedDepartment = await Department.findOne({
@@ -982,8 +994,17 @@ export async function updateClearanceItem(req, itemId, changes) {
       throw ApiError.forbidden('Your assigned department is not available');
     }
 
-    if (isAccountsDepartmentName(assignedDepartment.name)) {
+    const isAccountsDept = isAccountsDepartmentName(assignedDepartment.name);
+    const hasAccountsAct = (req.scope.permissions ?? []).includes(
+      PERMISSIONS.CLEARANCE_ACCOUNTS_ACT,
+    );
+
+    if (isAccountsDept && !hasAccountsAct) {
       throw ApiError.forbidden('Accounts Department clearance can only be processed by Accounts');
+    }
+
+    if (changes.amountDue !== undefined && !(isAccountsDept && hasAccountsAct)) {
+      throw ApiError.forbidden('Only Accounts can update dues');
     }
 
     departmentFilter = { $in: departmentIds };
@@ -1172,6 +1193,7 @@ export async function listPendingDues(req) {
 
   const filter = {
     ...scope,
+    ...(await excludeClosedApplicationFilter(scope)),
     amountDue: includeZero === true || includeZero === 'true' ? { $gte: 0 } : { $gt: 0 },
     accountsStatus: accountsStatus || 'PENDING',
   };
@@ -1234,9 +1256,11 @@ export async function listPendingDues(req) {
 // CLR-05: Count outstanding dues across all departments.
 export async function getAccountsPendingCount(req) {
   await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW]);
+  const scope = scoped(req);
 
   const pendingCount = await ClearanceItem.countDocuments({
-    ...scoped(req),
+    ...scope,
+    ...(await excludeClosedApplicationFilter(scope)),
     amountDue: { $gt: 0 },
     accountsStatus: 'PENDING',
   });
@@ -1308,6 +1332,7 @@ export async function updateClearanceDues(req, itemId, changes) {
 // CLR-4: Authorized write workflow to add missing mandatory department items to an open application.
 export async function syncApplicationDepartments(req, clearanceApplicationId) {
   ensureSuperAdminReadOnly(req);
+  ensureNotDepartmentQueueOnly(req);
 
   return withTransaction(async (session) => {
     const scope = scoped(req);
@@ -1322,6 +1347,10 @@ export async function syncApplicationDepartments(req, clearanceApplicationId) {
     if (!application) {
       await findScopedOr404(req, ClearanceApplication, clearanceApplicationId, ENTITY);
       throw ApiError.notFound('Clearance application not found');
+    }
+
+    if (application.status === 'CLOSED') {
+      throw ApiError.conflict('Cannot sync departments for a closed clearance application');
     }
 
     await lockTcForClearanceEdit(req, application._id, session);

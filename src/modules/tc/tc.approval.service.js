@@ -33,6 +33,7 @@ export async function approve(req, id) {
     const student = await Student.findOne({
       ...scoped(req),
       _id: tc.studentId,
+      deletedAt: null,
     }).session(session);
 
     if (!student) {

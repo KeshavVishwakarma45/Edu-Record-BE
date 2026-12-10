@@ -8,6 +8,7 @@ import { TcSeries } from '../src/modules/tc/tcSeries.model.js';
 import { AuditLog } from '../src/modules/audit/auditLog.model.js';
 import { File } from '../src/modules/files/file.model.js';
 import { remove as removeStoredFile, save } from '../src/utils/storage.js';
+import { closePdfBrowser } from '../src/modules/tc/tc.pdf.service.js';
 import { Institute } from '../src/modules/institutes/institute.model.js';
 import { CATEGORIES } from '../src/constants/categories.js';
 import { GENDERS } from '../src/constants/genders.js';
@@ -84,6 +85,7 @@ afterAll(async () => {
     });
     for (const file of files) await removeStoredFile(file);
   }
+  await closePdfBrowser();
   await stopDb();
 });
 

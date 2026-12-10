@@ -21,10 +21,13 @@ export async function auth(req, _res, next) {
     return next(ApiError.unauthenticated('Your session has expired. Please log in again.'));
   }
 
-  // Load the user on every request so a deactivated user is locked out immediately
+  // Load the user on every request so a deactivated or logged-out user is locked out immediately
   const user = await User.findOne({ _id: payload.sub, tenantId: payload.tenantId }).lean();
   if (!user || user.status !== USER_STATUSES.ACTIVE) {
     return next(ApiError.unauthenticated('This account is not active'));
+  }
+  if (user.tokenVersion !== payload.version) {
+    return next(ApiError.unauthenticated('Your session has expired. Please log in again.'));
   }
 
   req.user = {

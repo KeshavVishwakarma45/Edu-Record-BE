@@ -109,6 +109,11 @@ export async function getSummary(req) {
     approvedTcsNotHandedOver: null,
   };
 
+  const needStudentFilter = canReadInward(req) || canReadClearance(req) || canReadTc(req);
+  const activeStudentIds = needStudentFilter
+    ? await Student.find({ ...filter, deletedAt: null }).distinct('_id')
+    : [];
+
   const tasks = [];
 
   if (canReadInward(req)) {
@@ -116,10 +121,12 @@ export async function getSummary(req) {
       Promise.all([
         InwardDocument.countDocuments({
           ...filter,
+          studentId: { $in: activeStudentIds },
           status: DOCUMENT_STATUSES.NOT_RECEIVED,
         }),
         InwardDocument.countDocuments({
           ...filter,
+          studentId: { $in: activeStudentIds },
           status: DOCUMENT_STATUSES.IN_CUSTODY,
         }),
       ]).then(([notReceived, inCustody]) => {
@@ -135,6 +142,7 @@ export async function getSummary(req) {
         {
           $match: {
             ...filter,
+            studentId: { $in: activeStudentIds },
             ...clearanceDepartmentFilter(req),
             status: {
               $in: [CLEARANCE_STATUSES.PENDING, CLEARANCE_STATUSES.NOT_CLEAR],
@@ -154,10 +162,12 @@ export async function getSummary(req) {
       Promise.all([
         TC.countDocuments({
           ...filter,
+          studentId: { $in: activeStudentIds },
           status: { $in: [TC_STATUSES.PENDING_APPROVAL, TC_STATUSES.SUBMITTED] },
         }),
         TC.countDocuments({
           ...filter,
+          studentId: { $in: activeStudentIds },
           status: TC_STATUSES.APPROVED,
         }),
       ]).then(([pendingApproval, approved]) => {

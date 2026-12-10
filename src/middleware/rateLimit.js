@@ -9,8 +9,9 @@ export const loginLimiter = rateLimit({
   standardHeaders: 'draft-8',
   legacyHeaders: false,
   keyGenerator: (req) => {
+    const ip = ipKeyGenerator(req.ip);
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    return email ? `email:${email}` : `ip:${ipKeyGenerator(req.ip)}`;
+    return email ? `${ip}:${email}` : `ip:${ip}`;
   },
   handler: (_req, res) => {
     res.status(429).json({

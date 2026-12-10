@@ -5,6 +5,7 @@ import { Institute } from '../institutes/institute.model.js';
 import { checkGrantable } from '../roles/role.service.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { audit } from '../../utils/audit.js';
+import { withTransaction } from '../../utils/transaction.js';
 import {
   ownerFilter,
   ownerInstituteIds,
@@ -60,6 +61,9 @@ export async function list(req) {
     all && req.query.instituteId
       ? await ownerOfInstitute(req.scope.tenantId, req.query.instituteId)
       : null;
+  if (all && req.query.instituteId && !onlyOwner) {
+    return { rows: [], meta: { page, limit, total: 0 } };
+  }
   const ownerId = all ? onlyOwner?.ownerId : req.scope.ownerId;
   const filter = {
     tenantId: req.scope.tenantId,
@@ -162,6 +166,20 @@ async function getManageableUser(req, id) {
   }
   const inThisOwner = user.access.some(sameOwner(req));
   if (!inThisOwner && !req.user.isSuperAdmin) throw ApiError.notFound('User not found');
+  if (!req.user.isSuperAdmin) {
+    const entries = user.access.filter(sameOwner(req));
+    const roleIds = entries.map((e) => e.roleId).filter(Boolean);
+    if (roleIds.length > 0) {
+      const targetRoles = await Role.find({ ...ownerFilter(req), _id: { $in: roleIds } })
+        .select('permissions')
+        .lean();
+      for (const targetRole of targetRoles) {
+        if (targetRole?.permissions?.length) {
+          checkGrantable(req, targetRole.permissions);
+        }
+      }
+    }
+  }
   return user;
 }
 
@@ -184,47 +202,65 @@ export async function invite(req, data) {
         { field: 'email', message: 'Already has access' },
       ]);
     }
-    const before = existing.toObject();
-    existing.access.push(access);
-    const setup = existing.status === USER_STATUSES.INVITED ? newSetupLink(existing) : null;
-    await existing.save();
-    await audit(req, AUDIT_ACTIONS.INVITE, ENTITY, existing._id, before, existing);
-    return { user: existing, inviteLink: setup?.link ?? null, expiresAt: setup?.expiresAt ?? null };
+    return withTransaction(async (session) => {
+      const before = existing.toObject();
+      existing.access.push(access);
+      const setup = existing.status === USER_STATUSES.INVITED ? newSetupLink(existing) : null;
+      await existing.save({ session });
+      await audit(req, AUDIT_ACTIONS.INVITE, ENTITY, existing._id, before, existing, session);
+      return {
+        user: existing,
+        inviteLink: setup?.link ?? null,
+        expiresAt: setup?.expiresAt ?? null,
+      };
+    });
   }
 
-  const user = new User({
-    tenantId: req.scope.tenantId,
-    name: data.name,
-    email: data.email,
-    mobile: data.mobile ?? '',
-    status: USER_STATUSES.INVITED,
-    access: [access],
-    createdBy: req.user.id,
+  return withTransaction(async (session) => {
+    const user = new User({
+      tenantId: req.scope.tenantId,
+      name: data.name,
+      email: data.email,
+      mobile: data.mobile ?? '',
+      status: USER_STATUSES.INVITED,
+      access: [access],
+      createdBy: req.user.id,
+    });
+    const setup = newSetupLink(user);
+    await user.save({ session }); // an email used by another organisation fails here with 409 (unique index)
+    await audit(req, AUDIT_ACTIONS.INVITE, ENTITY, user._id, null, user, session);
+    return { user, inviteLink: setup.link, expiresAt: setup.expiresAt };
   });
-  const setup = newSetupLink(user);
-  await user.save(); // an email used by another organisation fails here with 409 (unique index)
-  await audit(req, AUDIT_ACTIONS.INVITE, ENTITY, user._id, null, user);
-  return { user, inviteLink: setup.link, expiresAt: setup.expiresAt };
 }
 
 // Change the user's role (and departments) in this institute / unit
 export async function setAccess(req, id, data) {
   const user = await getManageableUser(req, id);
   const access = await checkAccessData(req, data);
-  const before = user.toObject();
-  user.access = [...user.access.filter((e) => !sameOwner(req)(e)), access];
-  await user.save();
-  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, user._id, before, user);
-  return user;
+  return withTransaction(async (session) => {
+    const fresh = await User.findOne({ tenantId: req.scope.tenantId, _id: user._id }).session(
+      session,
+    );
+    const before = fresh.toObject();
+    fresh.access = [...fresh.access.filter((e) => !sameOwner(req)(e)), access];
+    await fresh.save({ session });
+    await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, fresh._id, before, fresh, session);
+    return fresh;
+  });
 }
 
 // Remove the user's access to this institute / unit (the account stays)
 export async function removeAccess(req, id) {
   const user = await getManageableUser(req, id);
-  const before = user.toObject();
-  user.access = user.access.filter((e) => !sameOwner(req)(e));
-  await user.save();
-  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, user._id, before, user);
+  return withTransaction(async (session) => {
+    const fresh = await User.findOne({ tenantId: req.scope.tenantId, _id: user._id }).session(
+      session,
+    );
+    const before = fresh.toObject();
+    fresh.access = fresh.access.filter((e) => !sameOwner(req)(e));
+    await fresh.save({ session });
+    await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, fresh._id, before, fresh, session);
+  });
 }
 
 // A new invite link (invited user) or password reset link (active user)
@@ -233,27 +269,46 @@ export async function setupLink(req, id) {
   if (user.status === USER_STATUSES.DISABLED) {
     throw ApiError.badRequest('Enable this user first');
   }
-  const setup = newSetupLink(user);
-  await user.save();
-  await audit(req, AUDIT_ACTIONS.SETUP_LINK, ENTITY, user._id, null, { status: user.status });
-  return { link: setup.link, expiresAt: setup.expiresAt };
+  return withTransaction(async (session) => {
+    const fresh = await User.findOne({ tenantId: req.scope.tenantId, _id: user._id }).session(
+      session,
+    );
+    const setup = newSetupLink(fresh);
+    await fresh.save({ session });
+    await audit(
+      req,
+      AUDIT_ACTIONS.SETUP_LINK,
+      ENTITY,
+      fresh._id,
+      null,
+      { status: fresh.status },
+      session,
+    );
+    return { link: setup.link, expiresAt: setup.expiresAt };
+  });
 }
 
 // Super Admin only: block or unblock an account everywhere
 export async function setDisabled(req, id, disabled) {
   const user = await getManageableUser(req, id);
-  const before = user.toObject();
-  if (disabled) {
-    user.status = USER_STATUSES.DISABLED;
-    user.tokenVersion += 1; // logs the user out at once
-  } else {
-    const withPassword = await User.findOne({ tenantId: user.tenantId, _id: user._id })
-      .select('+passwordHash')
-      .lean();
-    user.status = withPassword.passwordHash ? USER_STATUSES.ACTIVE : USER_STATUSES.INVITED;
-  }
-  await user.save();
-  const action = disabled ? AUDIT_ACTIONS.DISABLE : AUDIT_ACTIONS.ENABLE;
-  await audit(req, action, ENTITY, user._id, before, user);
-  return user;
+  return withTransaction(async (session) => {
+    const fresh = await User.findOne({ tenantId: req.scope.tenantId, _id: user._id }).session(
+      session,
+    );
+    const before = fresh.toObject();
+    if (disabled) {
+      fresh.status = USER_STATUSES.DISABLED;
+      fresh.tokenVersion += 1; // logs the user out at once
+    } else {
+      const withPassword = await User.findOne({ tenantId: fresh.tenantId, _id: fresh._id })
+        .select('+passwordHash')
+        .session(session)
+        .lean();
+      fresh.status = withPassword.passwordHash ? USER_STATUSES.ACTIVE : USER_STATUSES.INVITED;
+    }
+    await fresh.save({ session });
+    const action = disabled ? AUDIT_ACTIONS.DISABLE : AUDIT_ACTIONS.ENABLE;
+    await audit(req, action, ENTITY, fresh._id, before, fresh, session);
+    return fresh;
+  });
 }

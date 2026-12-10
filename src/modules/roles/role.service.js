@@ -2,6 +2,7 @@ import { Role } from './role.model.js';
 import { User } from '../users/user.model.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { audit } from '../../utils/audit.js';
+import { withTransaction } from '../../utils/transaction.js';
 import {
   ownerFilter,
   ownerDirectory,
@@ -120,19 +121,28 @@ async function usedInFor(req, instituteIds) {
 
 export async function create(req, data) {
   checkGrantable(req, data.permissions);
-  const role = await Role.create({
-    ...data,
-    instituteIds: await usedInFor(req, data.instituteIds),
-    ...ownerFilter(req),
-    createdBy: req.user.id,
-    updatedBy: req.user.id,
+  const instituteIds = await usedInFor(req, data.instituteIds);
+  return withTransaction(async (session) => {
+    const [role] = await Role.create(
+      [
+        {
+          ...data,
+          instituteIds,
+          ...ownerFilter(req),
+          createdBy: req.user.id,
+          updatedBy: req.user.id,
+        },
+      ],
+      { session },
+    );
+    await audit(req, AUDIT_ACTIONS.CREATE, ENTITY, role._id, null, role, session);
+    return role;
   });
-  await audit(req, AUDIT_ACTIONS.CREATE, ENTITY, role._id, null, role);
-  return role;
 }
 
 export async function update(req, id, changes) {
   const role = await getOwnRole(req, id);
+  checkGrantable(req, role.permissions);
   if (changes.permissions) {
     checkGrantable(req, changes.permissions);
     // Stops an admin from locking themselves (and everyone with their role) out of admin screens
@@ -153,21 +163,27 @@ export async function update(req, id, changes) {
       );
     }
   }
-  const before = role.toObject();
-  role.set({ ...changes, updatedBy: req.user.id });
-  await role.save();
-  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, role._id, before, role);
-  return role;
+  return withTransaction(async (session) => {
+    const freshRole = await Role.findOne({ ...ownerFilter(req), _id: role._id }).session(session);
+    const before = freshRole.toObject();
+    freshRole.set({ ...changes, updatedBy: req.user.id });
+    await freshRole.save({ session });
+    await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, freshRole._id, before, freshRole, session);
+    return freshRole;
+  });
 }
 
 export async function remove(req, id) {
   const role = await getOwnRole(req, id);
+  checkGrantable(req, role.permissions);
   const inUse = (await userCounts(req, [role._id])).get(String(role._id)) ?? 0;
   if (inUse > 0) {
     throw ApiError.conflict(
       `${inUse} user(s) have this role. Give them another role first, then delete it.`,
     );
   }
-  await Role.deleteOne({ ...ownerFilter(req), _id: role._id });
-  await audit(req, AUDIT_ACTIONS.DELETE, ENTITY, role._id, role, null);
+  return withTransaction(async (session) => {
+    await Role.deleteOne({ ...ownerFilter(req), _id: role._id }).session(session);
+    await audit(req, AUDIT_ACTIONS.DELETE, ENTITY, role._id, role, null, session);
+  });
 }
