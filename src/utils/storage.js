@@ -10,8 +10,9 @@ function absolutePath(storageKey) {
   return path.join(env.UPLOAD_DIR, storageKey);
 }
 
-// Save file bytes and their scoped database record. If the database write fails,
-// remove the bytes so an orphaned upload is not left behind.
+// Save an uploaded file and its scoped database record.
+// If the database write fails, remove the bytes so an orphaned upload is not left behind.
+// Returns the File document; store its _id on your record (e.g. student.photo = file._id).
 export async function save(req, uploaded, session, instituteIdOverride = null, metadata = {}) {
   const { tenantId, instituteId: scopedInstituteId } = req.scope;
   const instituteId = instituteIdOverride || scopedInstituteId;
@@ -27,7 +28,6 @@ export async function save(req, uploaded, session, instituteIdOverride = null, m
 
   try {
     await fsp.writeFile(filePath, uploaded.buffer);
-
     const [file] = await File.create(
       [
         {

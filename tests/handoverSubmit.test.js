@@ -22,9 +22,7 @@ const app = createApp();
 let world;
 let student;
 let headers;
-let photoFile;
-let receiptFile;
-const uploadedProofFiles = [];
+const createdFiles = [];
 
 const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex');
 const PDF = Buffer.from('%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF');
@@ -61,20 +59,57 @@ async function createDocuments(statuses, prefix) {
   );
 }
 
-function handoverPayload(documentIds) {
+async function createProofFiles() {
+  const fakeReq = {
+    scope: scope(),
+    user: { id: world.users.ssismAdmin._id },
+  };
+  const photo = await save(
+    fakeReq,
+    {
+      buffer: PNG,
+      mimetype: 'image/png',
+      size: PNG.length,
+      originalname: 'receiver.png',
+    },
+    undefined,
+    null,
+    { purpose: 'handover_photo', studentId: student._id },
+  );
+  const receipt = await save(
+    fakeReq,
+    {
+      buffer: PDF,
+      mimetype: 'application/pdf',
+      size: PDF.length,
+      originalname: 'signed-receipt.pdf',
+    },
+    undefined,
+    null,
+    { purpose: 'handover_signature', studentId: student._id },
+  );
+  createdFiles.push(photo, receipt);
+  return { photo, receipt };
+}
+
+function handoverPayload(documentIds, photo, receipt) {
   return {
     studentId: String(student._id),
     documentIds: documentIds.map((document) => String(document._id)),
     receiverType: 'SELF',
     receiverName: 'Test Student',
     receiverMobile: '9876543210',
-    receiverPhotoId: String(photoFile._id),
-    signedReceiptId: String(receiptFile._id),
+    receiverPhotoId: String(photo._id),
+    signedReceiptId: String(receipt._id),
   };
 }
 
-async function submit(documentIds) {
-  return request(app).post('/api/v1/handover').set(headers).send(handoverPayload(documentIds));
+async function submit(documentIds, files) {
+  const { photo, receipt } = files ?? (await createProofFiles());
+  return request(app)
+    .post('/api/v1/handover')
+    .set(headers)
+    .send(handoverPayload(documentIds, photo, receipt));
 }
 
 beforeAll(async () => {
@@ -97,42 +132,10 @@ beforeAll(async () => {
   headers = await headersFor(app, world.users.ssismTcClerk, world.institutes.ssism);
 });
 
-beforeEach(async () => {
-  const fakeReq = {
-    scope: scope(),
-    user: { id: world.users.ssismTcClerk._id },
-  };
-
-  photoFile = await save(
-    fakeReq,
-    {
-      buffer: PNG,
-      mimetype: 'image/png',
-      size: PNG.length,
-      originalname: 'receiver.png',
-    },
-    undefined,
-    null,
-    { purpose: 'handover_photo', studentId: student._id },
-  );
-
-  receiptFile = await save(
-    fakeReq,
-    {
-      buffer: PDF,
-      mimetype: 'application/pdf',
-      size: PDF.length,
-      originalname: 'signed-receipt.pdf',
-    },
-    undefined,
-    null,
-    { purpose: 'handover_signature', studentId: student._id },
-  );
-  uploadedProofFiles.push(photoFile, receiptFile);
-});
-
 afterAll(async () => {
-  for (const file of uploadedProofFiles) await remove(file);
+  for (const file of createdFiles) {
+    await remove(file).catch(() => {});
+  }
   await stopDb();
 });
 

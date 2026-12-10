@@ -381,7 +381,12 @@ export async function listHandoverHistory(req) {
       ...scoped(req),
       _id: { $in: documentIds },
     })
-      .select('documentName')
+      .populate({
+        path: 'batchId',
+        select: 'examTerm',
+        match: { tenantId: req.scope.tenantId },
+      })
+      .select('documentType batchId')
       .lean(),
 
     User.find({

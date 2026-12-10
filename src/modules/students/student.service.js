@@ -677,7 +677,7 @@ export async function create(req, data) {
 
   const existingScholar = await Student.exists({
     ...scoped(req),
-    scholarNo: data.scholarNo,
+    scholarNo: new RegExp(`^${escapeRegex(data.scholarNo)}$`, 'i'),
   });
 
   if (existingScholar) {
@@ -811,7 +811,7 @@ export async function update(req, studentId, data) {
 
     const existingScholar = await Student.exists({
       ...scoped(req),
-      scholarNo,
+      scholarNo: new RegExp(`^${escapeRegex(scholarNo)}$`, 'i'),
       _id: { $ne: student._id },
     }).session(session);
 
@@ -1005,7 +1005,7 @@ export async function uploadPhoto(req, studentId, uploaded) {
   const activeStudent = await getActiveStudent(req, studentId);
 
   // Save new photo first with purpose & studentId metadata.
-  const newFile = await storage.save(req, uploaded, undefined, null, {
+  const newFile = await storage.save(req, uploaded, undefined, activeStudent.instituteId, {
     purpose: 'student_photo',
     studentId: activeStudent._id,
   });

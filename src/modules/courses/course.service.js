@@ -4,10 +4,14 @@ import { ApiError } from '../../utils/ApiError.js';
 import { scoped } from '../../utils/scoped.js';
 import { findScopedOr404 } from '../../utils/findScoped.js';
 import { audit } from '../../utils/audit.js';
+import { withTransaction } from '../../utils/transaction.js';
 import { searchFilter, sortOption, pageOptions } from '../../utils/listQuery.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { buildExamTerms } from '../../constants/coursePatterns.js';
 import { Student } from '../students/student.model.js';
+import { InwardBatch } from '../inward/inward.model.js';
+import { Document } from '../documents/document.model.js';
+import { Result } from '../results/result.model.js';
 
 // All business rules for courses live here. Every query starts from scoped(req),
 // so a user only ever sees and changes courses of the institute they selected.
@@ -90,18 +94,28 @@ export async function update(req, id, changes) {
 export async function remove(req, id) {
   const course = await getById(req, id);
 
-  const studentExists = await Student.exists({
-    ...scoped(req),
-    courseId: course._id,
-    deletedAt: null,
+  return withTransaction(async (session) => {
+    const scope = scoped(req);
+    const studentExists = await Student.exists({ ...scope, courseId: course._id }).session(session);
+    const batchExists = studentExists
+      ? null
+      : await InwardBatch.exists({ ...scope, courseId: course._id }).session(session);
+    const docExists =
+      studentExists || batchExists
+        ? null
+        : await Document.exists({ ...scope, courseId: course._id }).session(session);
+    const resultExists =
+      studentExists || batchExists || docExists
+        ? null
+        : await Result.exists({ ...scope, courseId: course._id }).session(session);
+
+    if (studentExists || batchExists || docExists || resultExists) {
+      throw ApiError.conflict(
+        'Cannot delete this course because student, inward, document, or result records reference it.',
+      );
+    }
+
+    await Course.deleteOne({ ...scope, _id: course._id }).session(session);
+    await audit(req, AUDIT_ACTIONS.DELETE, ENTITY, course._id, course, null, session);
   });
-
-  if (studentExists) {
-    throw ApiError.conflict(
-      'Cannot delete this course because students are enrolled in it. Reassign those students first.',
-    );
-  }
-
-  await Course.deleteOne({ ...scoped(req), _id: course._id });
-  await audit(req, AUDIT_ACTIONS.DELETE, ENTITY, course._id, course, null);
 }

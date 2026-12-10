@@ -26,6 +26,10 @@ const resultFields = {
 };
 
 // Create Result
+export const studentIdParams = Joi.object({
+  studentId: objectId().required().label('Student ID'),
+});
+
 export const createResultSchema = Joi.object({
   ...resultFields,
 

@@ -17,14 +17,15 @@ const noFormulaPrefix = (value, helpers) => {
   return value;
 };
 
+const FORMULA_MSG = { 'string.formulaPrefix': '{{#label}} cannot start with =, +, - or @' };
+
 const safeText = (min, max) => {
   let schema = Joi.string().trim();
   if (min > 0) schema = schema.min(min);
-  return schema
-    .max(max)
-    .custom(noFormulaPrefix)
-    .messages({ 'string.formulaPrefix': '{{#label}} cannot start with =, +, - or @' });
+  return schema.max(max).custom(noFormulaPrefix).messages(FORMULA_MSG);
 };
+
+const safeCode = (schema) => schema.custom(noFormulaPrefix).messages(FORMULA_MSG);
 
 const admissionAfterDob = (value, helpers) => {
   if (value.dob && value.admissionDate && value.admissionDate < value.dob) {
@@ -53,9 +54,9 @@ export const listStudentsQuery = listQuery(
 
 // Bulk Excel Import: validation for each student row
 export const studentImportRowSchema = Joi.object({
-  scholarNo: Joi.string().trim().min(1).max(50).required(),
-  enrollmentNo: Joi.string().trim().max(50).allow('', null),
-  rollNo: Joi.string().trim().max(50).allow('', null),
+  scholarNo: safeCode(Joi.string().trim().min(1).max(50)).required(),
+  enrollmentNo: safeCode(Joi.string().trim().max(50)).allow('', null),
+  rollNo: safeCode(Joi.string().trim().max(50)).allow('', null),
   name: safeText(2, 100).required(),
   fatherName: safeText(2, 100).required(),
   motherName: safeText(0, 100).allow(''),
@@ -70,7 +71,7 @@ export const studentImportRowSchema = Joi.object({
   address: safeText(0, 500).allow(''),
   mobile: mobile().allow(''),
   admissionDate: dateOnly().required(),
-  courseShortCode: Joi.string().trim().min(1).max(50).required(),
+  courseShortCode: safeCode(Joi.string().trim().min(1).max(50)).required(),
   branch: safeText(0, 100).allow(''),
   track: safeText(0, 100).allow('').default(''),
   batch: safeText(0, 30).allow(''),
@@ -85,10 +86,10 @@ export const studentImportRowSchema = Joi.object({
 
 // Student Creation: validation for adding a new student
 export const createStudentSchema = Joi.object({
-  scholarNo: Joi.string().trim().min(1).max(50).required(),
-  enrollmentNo: Joi.string().trim().max(50).empty('').default(null),
+  scholarNo: safeCode(Joi.string().trim().min(1).max(50)).required(),
+  enrollmentNo: safeCode(Joi.string().trim().max(50)).empty('').default(null),
 
-  rollNo: Joi.string().trim().max(50).allow('').default(''),
+  rollNo: safeCode(Joi.string().trim().max(50)).allow('').default(''),
   name: safeText(2, 100).required(),
   fatherName: safeText(2, 100).required(),
   motherName: safeText(0, 100).allow('').default(''),
@@ -123,12 +124,12 @@ export const updateStudentStatusSchema = Joi.object({
 
 // Update Student Details
 export const updateStudentSchema = Joi.object({
-  scholarNo: Joi.string().trim().min(1).max(50),
+  scholarNo: safeCode(Joi.string().trim().min(1).max(50)),
 
   // No default(null): omitted fields must remain unchanged in PATCH
-  enrollmentNo: Joi.string().trim().max(50).allow('', null),
+  enrollmentNo: safeCode(Joi.string().trim().max(50)).allow('', null),
 
-  rollNo: Joi.string().trim().max(50).allow(''),
+  rollNo: safeCode(Joi.string().trim().max(50)).allow(''),
 
   name: safeText(2, 100),
 

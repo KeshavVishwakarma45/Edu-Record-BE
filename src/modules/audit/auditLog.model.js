@@ -38,4 +38,10 @@ auditLogSchema.pre(BLOCKED, function blockChanges() {
   throw new Error('Audit log entries cannot be changed or deleted');
 });
 
+auditLogSchema.pre('save', function blockExistingSave() {
+  if (!this.isNew) {
+    throw new Error('Audit log entries cannot be changed or deleted');
+  }
+});
+
 export const AuditLog = mongoose.model('AuditLog', auditLogSchema);

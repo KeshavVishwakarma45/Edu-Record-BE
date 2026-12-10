@@ -5,6 +5,8 @@ import { ApiError } from '../../utils/ApiError.js';
 import { ERROR_CODES } from '../../utils/errorCodes.js';
 import { accessibleInstitutes } from '../../utils/access.js';
 import { hashToken } from '../../utils/setupLink.js';
+import { audit } from '../../utils/audit.js';
+import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { USER_STATUSES } from '../../constants/statuses.js';
 import { User } from '../users/user.model.js';
 
@@ -17,7 +19,7 @@ const DUMMY_HASH = bcrypt.hashSync('no-such-user', BCRYPT_ROUNDS);
 
 function createAccessToken(user) {
   return jwt.sign(
-    { sub: String(user._id), tenantId: String(user.tenantId) },
+    { sub: String(user._id), tenantId: String(user.tenantId), version: user.tokenVersion },
     env.JWT_ACCESS_SECRET,
     { expiresIn: ACCESS_TOKEN_LIFETIME },
   );
@@ -63,8 +65,26 @@ export async function login({ email, password }) {
   // so emails cannot be guessed
   const passwordOk = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
   if (!user || !passwordOk || user.status !== USER_STATUSES.ACTIVE) {
+    if (user) {
+      await audit(
+        { user: { id: user._id, tenantId: user.tenantId }, scope: { tenantId: user.tenantId } },
+        AUDIT_ACTIONS.ACCESS_DENIED,
+        'auth',
+        user._id,
+        null,
+        { event: 'login_failed' },
+      );
+    }
     throw new ApiError(401, ERROR_CODES.INVALID_CREDENTIALS, 'Email or password is wrong');
   }
+  await audit(
+    { user: { id: user._id, tenantId: user.tenantId }, scope: { tenantId: user.tenantId } },
+    AUDIT_ACTIONS.UPDATE,
+    'auth',
+    user._id,
+    null,
+    { event: 'login' },
+  );
   return startSession(user);
 }
 
@@ -93,6 +113,14 @@ export async function logout(refreshToken) {
   try {
     const user = await userFromRefreshToken(refreshToken);
     await User.updateOne({ _id: user._id, tenantId: user.tenantId }, { $inc: { tokenVersion: 1 } });
+    await audit(
+      { user: { id: user._id, tenantId: user.tenantId }, scope: { tenantId: user.tenantId } },
+      AUDIT_ACTIONS.UPDATE,
+      'auth',
+      user._id,
+      null,
+      { event: 'logout' },
+    );
   } catch {
     // Already logged out or the token expired: nothing to cancel
   }
@@ -100,6 +128,7 @@ export async function logout(refreshToken) {
 
 export async function me(userId, tenantId) {
   const user = await User.findOne({ _id: userId, tenantId }).lean();
+  if (!user) throw ApiError.unauthenticated('This account is not active');
   return { user: publicUser(user), institutes: await accessibleInstitutes(user) };
 }
 
@@ -129,11 +158,39 @@ export async function checkSetupToken(token) {
 // POST: set the password, activate the account, and log the person in
 export async function useSetupToken(token, password) {
   const user = await userFromSetupToken(token);
-  user.passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
-  user.status = USER_STATUSES.ACTIVE;
-  user.setupTokenHash = null; // the link works only once
-  user.setupTokenExpiresAt = null;
-  user.tokenVersion += 1; // a password change logs out every other session
-  await user.save();
-  return startSession(user);
+  const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
+  const updated = await User.findOneAndUpdate(
+    {
+      _id: user._id,
+      tenantId: user.tenantId,
+      setupTokenHash: hashToken(token),
+      setupTokenExpiresAt: { $gt: new Date() },
+      status: { $ne: USER_STATUSES.DISABLED },
+    },
+    {
+      $set: {
+        passwordHash,
+        status: USER_STATUSES.ACTIVE,
+        setupTokenHash: null, // the link works only once
+        setupTokenExpiresAt: null,
+      },
+      $inc: { tokenVersion: 1 }, // a password change logs out every other session
+    },
+    { returnDocument: 'after' },
+  );
+  if (!updated) {
+    throw ApiError.notFound('This link is not valid or has expired. Ask your admin for a new one.');
+  }
+  await audit(
+    {
+      user: { id: updated._id, tenantId: updated.tenantId },
+      scope: { tenantId: updated.tenantId },
+    },
+    AUDIT_ACTIONS.UPDATE,
+    'auth',
+    updated._id,
+    null,
+    { event: 'password_setup' },
+  );
+  return startSession(updated);
 }

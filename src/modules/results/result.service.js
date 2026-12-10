@@ -45,6 +45,7 @@ async function checkStudent(req, studentId) {
   const student = await Student.findOne({
     ...scoped(req),
     _id: studentId,
+    deletedAt: null,
   }).select('_id');
 
   if (!student) {

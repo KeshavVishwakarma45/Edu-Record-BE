@@ -45,13 +45,14 @@ async function createStudent(instituteCode, scholarNo) {
   });
 }
 
-async function createClearanceApplication(student, instituteCode = 'SSISM') {
+async function createClearanceApplication(student, status = 'OPEN', instituteCode = 'SSISM') {
   const institute = world.institutes[instituteCode.toLowerCase() === 'ssism' ? 'ssism' : 'ssec'];
 
   return ClearanceApplication.create({
     tenantId: world.tenantId,
     instituteId: institute._id,
     studentId: student._id,
+    status,
     lastClassAttended: 'BCA 3rd Year',
     leavingReason: 'Course Completed',
   });

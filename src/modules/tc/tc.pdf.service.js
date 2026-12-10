@@ -196,4 +196,11 @@ export async function generatePdf(req, id) {
   return pdfBuffer;
 }
 
+export async function closePdfBrowser() {
+  if (!pdfBrowserPromise) return;
+  const browser = await pdfBrowserPromise.catch(() => null);
+  pdfBrowserPromise = null;
+  await browser?.close().catch(() => {});
+}
+
 // --------------------------------------------------

@@ -62,10 +62,14 @@ async function lockTcForClearanceEdit(req, applicationId, session) {
 export async function createApplication(req, data) {
   ensureSuperAdminReadOnly(req);
 
+  // CLR-6: Audited scoped lookup before transaction so cross-institute probes log ACCESS_DENIED_RECORD.
+  await findScopedOr404(req, Student, data.studentId, 'student');
+
   try {
     return await withTransaction(async (session) => {
       const scope = scoped(req);
 
+      // Check that the student belongs to the selected institute and is eligible.
       const student = await Student.findOne({
         ...scope,
         _id: data.studentId,
@@ -82,6 +86,7 @@ export async function createApplication(req, data) {
         throw ApiError.conflict('Transfer Certificate has already been issued for this student');
       }
 
+      // CLR-5: Prevent duplicate open clearance applications, while releasing apps whose TC was rejected/cancelled.
       const existingApps = await ClearanceApplication.find({
         ...scope,
         studentId: student._id,
@@ -128,7 +133,6 @@ export async function createApplication(req, data) {
         const hasOpenApp = existingApps.some(
           (app) => app.status !== 'CLOSED' && !closedSet.has(String(app._id)),
         );
-
         if (hasOpenApp) {
           throw ApiError.conflict(
             'An active clearance application already exists for this student',
@@ -136,6 +140,7 @@ export async function createApplication(req, data) {
         }
       }
 
+      // Get every department configured for this institute.
       const departments = await Department.find(scope)
         .sort({ order: 1, name: 1 })
         .session(session)
@@ -147,6 +152,7 @@ export async function createApplication(req, data) {
         );
       }
 
+      // Create the TC clearance application.
       const [application] = await ClearanceApplication.create(
         [
           {
@@ -161,6 +167,7 @@ export async function createApplication(req, data) {
         { session, ordered: true },
       );
 
+      // Create one PENDING clearance item for every department.
       const itemData = departments.map((department) => ({
         ...scope,
         applicationId: application._id,
@@ -178,6 +185,7 @@ export async function createApplication(req, data) {
         ordered: true,
       });
 
+      // Record the application and generated clearance items in the audit log.
       await audit(
         req,
         AUDIT_ACTIONS.CREATE,
@@ -191,10 +199,12 @@ export async function createApplication(req, data) {
         session,
       );
 
+      // Record the initial PENDING state for every department item.
       for (const item of items) {
         await audit(req, AUDIT_ACTIONS.CREATE, 'clearance_item', item._id, null, item, session);
       }
 
+      // Return application and department-wise initial status.
       return {
         application: application.toObject(),
         overallStatus: CLEARANCE_STATUSES.PENDING,
@@ -208,7 +218,6 @@ export async function createApplication(req, data) {
     if (error.code === 11000) {
       throw ApiError.conflict('An active clearance application already exists for this student');
     }
-
     throw error;
   }
 }
@@ -251,8 +260,8 @@ export async function listApplications(req) {
     filter.studentId = studentId;
   }
 
+  // Application creation date filters.
   const createdAt = buildDateRange(fromDate, toDate);
-
   if (createdAt) {
     filter.createdAt = createdAt;
   }
@@ -306,7 +315,6 @@ export async function listApplications(req) {
   const rows = applications.map((application) => {
     const student = studentMap.get(String(application.studentId)) ?? null;
     const items = itemsByApplication.get(String(application._id)) ?? [];
-
     return {
       ...application,
       student: student
@@ -363,17 +371,37 @@ function ensureSuperAdminReadOnly(req) {
   }
 }
 
-function ensureAccountsAccess(req) {
+// Accounts users can access institute-level Accounts operations.
+// Department In-charge users are restricted to their assigned department unless assigned to Accounts.
+async function ensureAccountsAccess(
+  req,
+  requiredPermissions = [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW, PERMISSIONS.CLEARANCE_ACCOUNTS_ACT],
+) {
   const departmentIds = req.scope.departmentIds ?? [];
   const permissions = req.scope.permissions ?? [];
 
-  const hasAccountsPermissions =
-    permissions.includes(PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW) ||
-    permissions.includes(PERMISSIONS.CLEARANCE_ACCOUNTS_ACT);
+  const hasAccountsPermission = requiredPermissions.some((permission) =>
+    permissions.includes(permission),
+  );
 
-  if (departmentIds.length > 0 || !hasAccountsPermissions) {
+  if (!hasAccountsPermission) {
     throw ApiError.forbidden('Your role cannot manage institute-level Accounts operations');
   }
+
+  const accountsDepartment = await findAccountsDepartment(req);
+  if (!accountsDepartment) {
+    throw ApiError.conflict('Accounts department is not configured for this institute');
+  }
+
+  if (departmentIds.length > 0) {
+    const isAccountsDeptOnly =
+      departmentIds.length === 1 && String(departmentIds[0]) === String(accountsDepartment._id);
+    if (!isAccountsDeptOnly) {
+      throw ApiError.forbidden('Your role cannot manage institute-level Accounts operations');
+    }
+  }
+
+  return accountsDepartment;
 }
 
 const ACCOUNTS_DEPARTMENT_NAME = /^accounts?(?:[\s._-]*(?:department|dept))?[\s.]*$/i;
@@ -383,6 +411,9 @@ function isAccountsDepartmentName(name) {
 }
 
 async function findAccountsDepartment(req) {
+  if (req.scope.allInstitutes && !req.query?.instituteId) {
+    throw ApiError.badRequest('Select an institute to access Accounts clearance');
+  }
   return Department.findOne({
     ...scoped(req),
     name: ACCOUNTS_DEPARTMENT_NAME,
@@ -472,6 +503,14 @@ async function enrichClearanceItems(req, items) {
   });
 }
 
+async function excludeClosedApplicationFilter(scope) {
+  const closedAppIds = await ClearanceApplication.find({
+    ...scope,
+    status: 'CLOSED',
+  }).distinct('_id');
+  return closedAppIds.length > 0 ? { applicationId: { $nin: closedAppIds } } : {};
+}
+
 // CLR-03: Department in-charge sees only their assigned department queue.
 export async function listDepartmentQueue(req) {
   const { search, sort, page, limit, status, departmentId, dateFrom, dateTo, fromDate, toDate } =
@@ -479,7 +518,10 @@ export async function listDepartmentQueue(req) {
 
   const assignedIds = getAssignedDepartmentIds(req);
   const scope = scoped(req);
-  const filter = { ...scope };
+  const filter = {
+    ...scope,
+    ...(await excludeClosedApplicationFilter(scope)),
+  };
 
   if (
     departmentId &&
@@ -532,9 +574,11 @@ export async function listDepartmentQueue(req) {
 
 export async function getDepartmentPendingCount(req) {
   const assignedIds = getAssignedDepartmentIds(req);
+  const scope = scoped(req);
 
   const pendingCount = await ClearanceItem.countDocuments({
-    ...scoped(req),
+    ...scope,
+    ...(await excludeClosedApplicationFilter(scope)),
     departmentId: { $in: assignedIds },
     status: CLEARANCE_STATUSES.PENDING,
   });
@@ -598,8 +642,8 @@ export async function getDepartmentApplicationDetails(req, clearanceApplicationI
       submittedDocuments: Object.entries(documentsEnclosed)
         .filter(([, submitted]) => submitted === true)
         .map(([documentName]) => documentName),
-      declarations: application.declarations ?? {},
-      submittedAt: application.createdAt,
+      declarations: appObj.declarations ?? {},
+      submittedAt: appObj.createdAt,
     },
     student,
     departmentClearances: items.map((item) => {
@@ -761,14 +805,9 @@ export async function listDepartmentHistory(req) {
 
 // CLR-05: Accounts can view only Accounts Department audit history.
 export async function listAccountsHistory(req) {
-  ensureAccountsAccess(req);
+  const accountsDepartment = await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW]);
 
   const scope = scoped(req);
-  const accountsDepartment = await findAccountsDepartment(req);
-
-  if (!accountsDepartment) {
-    throw ApiError.conflict('Accounts department is not configured for this institute');
-  }
 
   const { page, limit, search, studentId, status, dateFrom, dateTo } = req.query;
 
@@ -930,8 +969,8 @@ export async function listAccountsHistory(req) {
   return { rows, meta: { page, limit, total } };
 }
 
-// CLR-03: Department updates its own clearance item.
-// Accounts can process generic clearance status only for Accounts Department.
+// CLR-03: Department In-charge updates assigned clearance.
+// Accounts updates Accounts Department clearance only.
 export async function updateClearanceItem(req, itemId, changes) {
   ensureSuperAdminReadOnly(req);
 
@@ -942,10 +981,6 @@ export async function updateClearanceItem(req, itemId, changes) {
   let notFoundMessage;
 
   if (assignedIds.length > 0) {
-    if (changes.amountDue !== undefined) {
-      throw ApiError.forbidden('Only Accounts can update dues');
-    }
-
     const departmentIds = getAssignedDepartmentIds(req);
 
     const assignedDepartment = await Department.findOne({
@@ -959,20 +994,26 @@ export async function updateClearanceItem(req, itemId, changes) {
       throw ApiError.forbidden('Your assigned department is not available');
     }
 
-    if (isAccountsDepartmentName(assignedDepartment.name)) {
+    const isAccountsDept = isAccountsDepartmentName(assignedDepartment.name);
+    const hasAccountsAct = (req.scope.permissions ?? []).includes(
+      PERMISSIONS.CLEARANCE_ACCOUNTS_ACT,
+    );
+
+    if (isAccountsDept && !hasAccountsAct) {
       throw ApiError.forbidden('Accounts Department clearance can only be processed by Accounts');
+    }
+
+    if (changes.amountDue !== undefined && !(isAccountsDept && hasAccountsAct)) {
+      throw ApiError.forbidden('Only Accounts can update dues');
     }
 
     departmentFilter = { $in: departmentIds };
     notFoundMessage = 'Clearance item not found in your assigned department';
   } else {
-    ensureAccountsAccess(req);
-
-    const accountsDepartment = await findAccountsDepartment(req);
-
-    if (!accountsDepartment) {
-      throw ApiError.conflict('Accounts department is not configured for this institute');
-    }
+    // Accounts workflow.
+    const accountsDepartment = await ensureAccountsAccess(req, [
+      PERMISSIONS.CLEARANCE_ACCOUNTS_ACT,
+    ]);
 
     departmentFilter = accountsDepartment._id;
     notFoundMessage = 'Accounts clearance item not found in this institute';
@@ -1143,20 +1184,16 @@ export async function getStudentClearance(req, studentId) {
 
 // CLR-05: Accounts can view outstanding dues across all departments.
 export async function listPendingDues(req) {
-  ensureAccountsAccess(req);
+  await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW]);
 
   const scope = scoped(req);
-  const accountsDepartment = await findAccountsDepartment(req);
-
-  if (!accountsDepartment) {
-    throw ApiError.conflict('Accounts department is not configured for this institute');
-  }
 
   const { search, sort, page, limit, departmentId, fromDate, toDate, includeZero, accountsStatus } =
     req.query;
 
   const filter = {
     ...scope,
+    ...(await excludeClosedApplicationFilter(scope)),
     amountDue: includeZero === true || includeZero === 'true' ? { $gte: 0 } : { $gt: 0 },
     accountsStatus: accountsStatus || 'PENDING',
   };
@@ -1218,16 +1255,12 @@ export async function listPendingDues(req) {
 
 // CLR-05: Count outstanding dues across all departments.
 export async function getAccountsPendingCount(req) {
-  ensureAccountsAccess(req);
-
-  const accountsDepartment = await findAccountsDepartment(req);
-
-  if (!accountsDepartment) {
-    throw ApiError.conflict('Accounts department is not configured for this institute');
-  }
+  await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW]);
+  const scope = scoped(req);
 
   const pendingCount = await ClearanceItem.countDocuments({
-    ...scoped(req),
+    ...scope,
+    ...(await excludeClosedApplicationFilter(scope)),
     amountDue: { $gt: 0 },
     accountsStatus: 'PENDING',
   });
@@ -1239,14 +1272,9 @@ export async function getAccountsPendingCount(req) {
 // within the selected institute. Department status and remark remain separate.
 export async function updateClearanceDues(req, itemId, changes) {
   ensureSuperAdminReadOnly(req);
-  ensureAccountsAccess(req);
+  await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_ACT]);
 
   const scope = scoped(req);
-  const accountsDepartment = await findAccountsDepartment(req);
-
-  if (!accountsDepartment) {
-    throw ApiError.conflict('Accounts department is not configured for this institute');
-  }
 
   return withTransaction(async (session) => {
     const item = await ClearanceItem.findOne({
@@ -1301,8 +1329,10 @@ export async function updateClearanceDues(req, itemId, changes) {
   });
 }
 
+// CLR-4: Authorized write workflow to add missing mandatory department items to an open application.
 export async function syncApplicationDepartments(req, clearanceApplicationId) {
   ensureSuperAdminReadOnly(req);
+  ensureNotDepartmentQueueOnly(req);
 
   return withTransaction(async (session) => {
     const scope = scoped(req);
@@ -1317,6 +1347,10 @@ export async function syncApplicationDepartments(req, clearanceApplicationId) {
     if (!application) {
       await findScopedOr404(req, ClearanceApplication, clearanceApplicationId, ENTITY);
       throw ApiError.notFound('Clearance application not found');
+    }
+
+    if (application.status === 'CLOSED') {
+      throw ApiError.conflict('Cannot sync departments for a closed clearance application');
     }
 
     await lockTcForClearanceEdit(req, application._id, session);
@@ -1374,8 +1408,8 @@ export async function syncApplicationDepartments(req, clearanceApplicationId) {
 }
 
 /**
- * Verify mandatory department clearances and zero dues across all departments
- * before TC submission. This function is strictly read-only.
+ * Verify mandatory department clearances (and zero dues across all departments) before TC submission.
+ * Strictly read-only (never writes to DB during GET requests).
  */
 export async function validateMandatoryClearances(req, studentId, applicationId, session = null) {
   const scope = scoped(req);
@@ -1407,6 +1441,7 @@ export async function validateMandatoryClearances(req, studentId, applicationId,
     throw ApiError.notFound('Clearance application not found for this student');
   }
 
+  // Mandatory departments plus any department with outstanding dues (CLR-1).
   const [departments, allItems] = await Promise.all([
     Department.find({
       ...scope,
@@ -1416,7 +1451,6 @@ export async function validateMandatoryClearances(req, studentId, applicationId,
       .sort({ order: 1, name: 1 })
       .session(session)
       .lean(),
-
     ClearanceItem.find({
       ...scope,
       applicationId: application._id,
@@ -1428,7 +1462,6 @@ export async function validateMandatoryClearances(req, studentId, applicationId,
   ]);
 
   const itemMap = new Map(allItems.map((item) => [String(item.departmentId), item]));
-
   const mandatoryDeptIdSet = new Set(departments.map((department) => String(department._id)));
 
   const mandatoryDepartments = departments.map((department) => {
@@ -1444,12 +1477,12 @@ export async function validateMandatoryClearances(req, studentId, applicationId,
     };
   });
 
+  // Check non-mandatory departments for any outstanding dues (CLR-1).
   const duesBlockingItems = allItems.filter(
     (item) => !mandatoryDeptIdSet.has(String(item.departmentId)) && (item.amountDue ?? 0) > 0,
   );
 
   let duesDepartments = [];
-
   if (duesBlockingItems.length > 0) {
     const extraDepts = await Department.find({
       ...scope,
@@ -1458,11 +1491,9 @@ export async function validateMandatoryClearances(req, studentId, applicationId,
       .select('name')
       .session(session)
       .lean();
-
     const extraDeptMap = new Map(
       extraDepts.map((department) => [String(department._id), department.name]),
     );
-
     duesDepartments = duesBlockingItems.map((item) => ({
       departmentId: item.departmentId,
       departmentName: extraDeptMap.get(String(item.departmentId)) ?? 'Department',

@@ -7,7 +7,7 @@ import { validate } from '../../middleware/validate.js';
 import { idParams } from '../../utils/validators.js';
 import { PERMISSIONS } from '../../constants/permissions.js';
 
-import { createResultSchema, updateResultSchema } from './result.validation.js';
+import { createResultSchema, updateResultSchema, studentIdParams } from './result.validation.js';
 import * as controller from './result.controller.js';
 
 // Every route runs the same chain, in the same order:
@@ -39,7 +39,7 @@ router.get(
   auth,
   tenantScope,
   requirePermission(PERMISSIONS.STUDENT_READ, PERMISSIONS.INWARD_READ),
-  validate({}),
+  validate({ params: studentIdParams }),
   controller.getStudentResult,
 );
 
