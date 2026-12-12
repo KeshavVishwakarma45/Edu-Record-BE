@@ -993,20 +993,18 @@ export async function updateClearanceItem(req, itemId, changes) {
     if (!assignedDepartment) {
       throw ApiError.forbidden('Your assigned department is not available');
     }
-
     const isAccountsDept = isAccountsDepartmentName(assignedDepartment.name);
-    const hasAccountsAct = (req.scope.permissions ?? []).includes(
-      PERMISSIONS.CLEARANCE_ACCOUNTS_ACT,
-    );
+    const permissions = req.scope.permissions ?? [];
+
+    const hasAccountsAct = permissions.includes(PERMISSIONS.CLEARANCE_ACCOUNTS_ACT);
 
     if (isAccountsDept && !hasAccountsAct) {
       throw ApiError.forbidden('Accounts Department clearance can only be processed by Accounts');
     }
 
-    if (changes.amountDue !== undefined && !(isAccountsDept && hasAccountsAct)) {
-      throw ApiError.forbidden('Only Accounts can update dues');
+    if (!isAccountsDept && !permissions.includes(PERMISSIONS.CLEARANCE_ACT)) {
+      throw ApiError.forbidden('Your role cannot update this department clearance');
     }
-
     departmentFilter = { $in: departmentIds };
     notFoundMessage = 'Clearance item not found in your assigned department';
   } else {
@@ -1190,14 +1188,16 @@ export async function listPendingDues(req) {
 
   const { search, sort, page, limit, departmentId, fromDate, toDate, includeZero, accountsStatus } =
     req.query;
-
   const filter = {
     ...scope,
     ...(await excludeClosedApplicationFilter(scope)),
     amountDue: includeZero === true || includeZero === 'true' ? { $gte: 0 } : { $gt: 0 },
-    accountsStatus: accountsStatus || 'PENDING',
+    ...(accountsStatus
+      ? { accountsStatus }
+      : includeZero === true || includeZero === 'true'
+        ? {}
+        : { accountsStatus: 'PENDING' }),
   };
-
   // A requested department must belong to the selected institute.
   if (departmentId) {
     const department = await Department.findOne({

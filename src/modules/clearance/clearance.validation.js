@@ -44,7 +44,17 @@ export const updateClearanceItemSchema = Joi.object({
     otherwise: Joi.string().trim().allow('').max(500),
   }),
 
-  amountDue: Joi.number().min(0).precision(2),
+  amountDue: Joi.number()
+    .min(0)
+    .custom((value, helpers) => {
+      const scaled = value * 100;
+
+      if (Math.abs(scaled - Math.round(scaled)) > 1e-8) {
+        return helpers.error('number.precision', { limit: 2 });
+      }
+
+      return value;
+    }, 'maximum two decimal places'),
 })
   .min(1)
   .unknown(false);

@@ -267,6 +267,7 @@ test('CLR-02 calculates overall status from department-wise statuses', async () 
 
   expect(clearResponse.status).toBe(200);
   expect(clearResponse.body.data[0].overallStatus).toBe('CLEAR');
+
   await ClearanceItem.updateMany(itemFilter, {
     $set: { status: 'PENDING' },
   });
@@ -366,12 +367,88 @@ test('Department In-charge sees only assigned queue and can update own departmen
   expect(update.body.data.statusUpdatedBy).toBe(String(world.users.ssismAdmin._id));
   expect(update.body.data.statusUpdatedAt).toBeTruthy();
 
+  // Department In-charge can update amountDue for assigned department.
+  const amountUpdate = await request(app)
+    .patch(`/api/v1/clearance/items/${libraryItem._id}`)
+    .set(departmentHeaders)
+    .send({
+      amountDue: 325.75,
+    });
+
+  expect(amountUpdate.status).toBe(200);
+  expect(amountUpdate.body.data.amountDue).toBe(325.75);
+  expect(amountUpdate.body.data.status).toBe('NOT_CLEAR');
+
+  const persistedAmount = await ClearanceItem.findOne({
+    tenantId: world.tenantId,
+    instituteId: world.institutes.ssism._id,
+    _id: libraryItem._id,
+  }).lean();
+
+  expect(persistedAmount.amountDue).toBe(325.75);
+
+  // Restore the original state before validation tests.
+  const restoreLibraryItem = async () =>
+    ClearanceItem.updateOne(
+      {
+        tenantId: world.tenantId,
+        instituteId: world.institutes.ssism._id,
+        _id: libraryItem._id,
+      },
+      {
+        $set: {
+          amountDue: 0,
+          status: 'CLEAR',
+          remark: 'Library clearance completed',
+        },
+      },
+    );
+
+  await restoreLibraryItem();
+
+  // Department In-charge cannot enter a negative amount.
+  const negativeAmountUpdate = await request(app)
+    .patch(`/api/v1/clearance/items/${libraryItem._id}`)
+    .set(departmentHeaders)
+    .send({ amountDue: -10 });
+
+  await restoreLibraryItem();
+  expect(negativeAmountUpdate.status).toBe(400);
+
+  // Department In-charge cannot enter more than two decimal places.
+  const excessivePrecisionUpdate = await request(app)
+    .patch(`/api/v1/clearance/items/${libraryItem._id}`)
+    .set(departmentHeaders)
+    .send({ amountDue: 12.345 });
+
+  await restoreLibraryItem();
+  expect(excessivePrecisionUpdate.status).toBe(400);
+
   const forbiddenUpdate = await request(app)
     .patch(`/api/v1/clearance/items/${sportsItem._id}`)
     .set(departmentHeaders)
     .send({ status: 'CLEAR' });
 
   expect(forbiddenUpdate.status).toBe(404);
+
+  const forbiddenAmountUpdate = await request(app)
+    .patch(`/api/v1/clearance/items/${sportsItem._id}`)
+    .set(departmentHeaders)
+    .send({
+      amountDue: 200,
+    });
+
+  expect(forbiddenAmountUpdate.status).toBe(404);
+
+  // Super Admin is read-only in the Clearance module.
+  const superAdminHeaders = await headersFor(app, world.users.superAdmin, world.institutes.ssism);
+
+  const superAdminUpdate = await request(app)
+    .patch(`/api/v1/clearance/items/${libraryItem._id}`)
+    .set(superAdminHeaders)
+    .send({ amountDue: 100 });
+
+  expect(superAdminUpdate.status).toBe(403);
 });
 
 test('CLR-04 returns student profile with application and department-wise status', async () => {
@@ -563,6 +640,42 @@ test('Accounts can view and update pending dues, while department in-charge cann
     accountsStatus: 'VERIFIED',
     accountsRemark: 'Initial amount entered by Accounts',
   });
+
+  // Verified records must remain visible when includeZero is enabled.
+  const duesAfterVerification = await request(app)
+    .get('/api/v1/clearance/accounts/pending-dues')
+    .query({ search: 'CLR001', includeZero: true })
+    .set(accountsHeaders);
+
+  expect(duesAfterVerification.status).toBe(200);
+  expect(duesAfterVerification.body.data).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        _id: zeroDueItem._id,
+        amountDue: 125,
+        accountsStatus: 'VERIFIED',
+      }),
+    ]),
+  );
+
+  // Explicit VERIFIED filter must still work.
+  const verifiedOnly = await request(app)
+    .get('/api/v1/clearance/accounts/pending-dues')
+    .query({ search: 'CLR001', includeZero: true, accountsStatus: 'VERIFIED' })
+    .set(accountsHeaders);
+
+  expect(verifiedOnly.status).toBe(200);
+  expect(verifiedOnly.body.data.length).toBeGreaterThan(0);
+  expect(verifiedOnly.body.data.every((item) => item.accountsStatus === 'VERIFIED')).toBe(true);
+
+  // Explicit PENDING filter must exclude verified records.
+  const pendingOnly = await request(app)
+    .get('/api/v1/clearance/accounts/pending-dues')
+    .query({ search: 'CLR001', includeZero: true, accountsStatus: 'PENDING' })
+    .set(accountsHeaders);
+
+  expect(pendingOnly.status).toBe(200);
+  expect(pendingOnly.body.data.every((item) => item.accountsStatus === 'PENDING')).toBe(true);
 });
 
 test('Accounts can process only Accounts Department clearance', async () => {
@@ -912,6 +1025,7 @@ test('Department In-charge APIs are department-scoped and record history', async
       }),
     ]),
   );
+
   // 10. Marking CLEAR should remove the previous remark.
   const markClear = await request(app)
     .patch(`/api/v1/clearance/items/${libraryItem._id}`)
