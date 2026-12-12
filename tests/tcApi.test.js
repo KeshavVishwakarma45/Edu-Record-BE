@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 
@@ -26,6 +27,7 @@ let tcClerkHeaders;
 let ssecTcClerkHeaders;
 let ssismAdminHeaders;
 let ssismPrincipalHeaders;
+let ssismSuperAdminHeaders;
 let ssismStudent;
 let ssecStudent;
 
@@ -72,6 +74,7 @@ beforeAll(async () => {
   ssecTcClerkHeaders = await headersFor(app, world.users.ssecTcClerk, world.institutes.ssec);
   ssismAdminHeaders = await headersFor(app, world.users.ssismAdmin, world.institutes.ssism);
   ssismPrincipalHeaders = await headersFor(app, world.users.ssismPrincipal, world.institutes.ssism);
+  ssismSuperAdminHeaders = await headersFor(app, world.users.superAdmin, world.institutes.ssism);
 
   ssismStudent = await createStudent('SSISM', 'TC-STU-001');
   ssecStudent = await createStudent('SSEC', 'TC-STU-002');
@@ -782,13 +785,23 @@ describe('TC workflow safety', () => {
 
     expect(String(approvedTc.snapshot.institute.logo)).toBe(String(logoFile._id));
 
+    // SEC-26: Principal (TC_READ without TC_ISSUE) cannot download official TC PDF.
     const principalPdf = await request(app)
       .get(`/api/v1/tcs/${tcId}/pdf`)
       .set(ssismPrincipalHeaders);
 
-    expect(principalPdf.status).toBe(200);
-    expect(principalPdf.headers['content-type']).toMatch(/application\/pdf/);
-    expect(principalPdf.body.subarray(0, 5).toString()).toBe('%PDF-');
+    expect(principalPdf.status).toBe(403);
+
+    // SEC-26: Authorized TC Clerk (TC_ISSUE) can generate/print official TC PDF once.
+    const clerkPdf = await request(app).get(`/api/v1/tcs/${tcId}/pdf`).set(tcClerkHeaders);
+
+    expect(clerkPdf.status).toBe(200);
+    expect(clerkPdf.headers['content-type']).toMatch(/application\/pdf/);
+    expect(clerkPdf.body.subarray(0, 5).toString()).toBe('%PDF-');
+
+    // Second PDF request on the same TC must be rejected (one-time official print).
+    const repeatPdf = await request(app).get(`/api/v1/tcs/${tcId}/pdf`).set(tcClerkHeaders);
+    expect(repeatPdf.status).toBe(409);
 
     await Student.updateOne(
       { tenantId: world.tenantId, instituteId: world.institutes.ssism._id, _id: student._id },
@@ -901,5 +914,282 @@ describe('GET /api/v1/tcs', () => {
       page: 1,
       limit: 10,
     });
+  });
+});
+
+// -------------------------------------------------------------------
+// 6. Stage 2 Security: One-time concurrent PDF & Super Admin read-only
+// -------------------------------------------------------------------
+
+describe('Stage 2 TC security policies (SEC-26, CLR-7 / SEC-27)', () => {
+  test('concurrent GET /api/v1/tcs/:id/pdf requests allow only one official print', async () => {
+    const approvedTc = await TC.findOne({
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+      status: 'approved',
+      pdfPrintedAt: null,
+    }).lean();
+
+    expect(approvedTc).not.toBeNull();
+
+    const [r1, r2] = await Promise.all([
+      request(app).get(`/api/v1/tcs/${approvedTc._id}/pdf`).set(tcClerkHeaders),
+      request(app).get(`/api/v1/tcs/${approvedTc._id}/pdf`).set(tcClerkHeaders),
+    ]);
+
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+  });
+
+  test('Super Admin has read-only access to TC module and is blocked from all TC writes', async () => {
+    const existingTc = await TC.findOne({
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+      status: 'approved',
+    }).lean();
+
+    // Allowed GET routes
+    const listRes = await request(app).get('/api/v1/tcs').set(ssismSuperAdminHeaders);
+    expect(listRes.status).toBe(200);
+
+    const detailRes = await request(app)
+      .get(`/api/v1/tcs/${existingTc._id}`)
+      .set(ssismSuperAdminHeaders);
+    expect(detailRes.status).toBe(200);
+
+    const historyRes = await request(app)
+      .get(`/api/v1/tcs/${existingTc._id}/history`)
+      .set(ssismSuperAdminHeaders);
+    expect(historyRes.status).toBe(200);
+
+    // Blocked write / mutating routes (including /series and /pdf)
+    const createRes = await request(app)
+      .post('/api/v1/tcs')
+      .set(ssismSuperAdminHeaders)
+      .send({ studentId: String(ssismStudent._id) });
+    expect(createRes.status).toBe(403);
+
+    const updateRes = await request(app)
+      .patch(`/api/v1/tcs/${existingTc._id}`)
+      .set(ssismSuperAdminHeaders)
+      .send({ conduct: 'Good' });
+    expect(updateRes.status).toBe(403);
+
+    const submitRes = await request(app)
+      .post(`/api/v1/tcs/${existingTc._id}/submit`)
+      .set(ssismSuperAdminHeaders)
+      .send({});
+    expect(submitRes.status).toBe(403);
+
+    const approveRes = await request(app)
+      .post(`/api/v1/tcs/${existingTc._id}/approve`)
+      .set(ssismSuperAdminHeaders)
+      .send({});
+    expect(approveRes.status).toBe(403);
+
+    const rejectRes = await request(app)
+      .post(`/api/v1/tcs/${existingTc._id}/reject`)
+      .set(ssismSuperAdminHeaders)
+      .send({ rejectionReason: 'Test reason' });
+    expect(rejectRes.status).toBe(403);
+
+    const issueRes = await request(app)
+      .post(`/api/v1/tcs/${existingTc._id}/issue`)
+      .set(ssismSuperAdminHeaders)
+      .field('receivedBy', 'Student')
+      .attach('handoverPhoto', PNG, 'photo.png')
+      .attach('receiverSignature', PNG, 'sig.png');
+    expect(issueRes.status).toBe(403);
+
+    const cancelRes = await request(app)
+      .post(`/api/v1/tcs/${existingTc._id}/cancel`)
+      .set(ssismSuperAdminHeaders)
+      .send({ cancellationReason: 'Test cancel' });
+    expect(cancelRes.status).toBe(403);
+
+    const seriesRes = await request(app)
+      .post('/api/v1/tcs/series')
+      .set(ssismSuperAdminHeaders)
+      .send({ kind: 'serial', nextNumber: 5000 });
+    expect(seriesRes.status).toBe(403);
+
+    const pdfRes = await request(app)
+      .get(`/api/v1/tcs/${existingTc._id}/pdf`)
+      .set(ssismSuperAdminHeaders);
+    expect(pdfRes.status).toBe(403);
+  });
+});
+
+// -------------------------------------------------------------------
+// 7. TC Module Audit Remediation Regressions
+// -------------------------------------------------------------------
+
+describe('TC module bug-fix regressions', () => {
+  async function createAndClearStudentApplication(studentId) {
+    await request(app)
+      .post('/api/v1/clearance/applications')
+      .set(tcClerkHeaders)
+      .send({
+        ...applicationBody,
+        studentId: String(studentId),
+      })
+      .expect(201);
+
+    await ClearanceItem.updateMany(
+      { tenantId: world.tenantId, studentId },
+      { status: CLEARANCE_STATUSES.CLEAR },
+    );
+  }
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('GET /api/v1/tcs?search=<bookSerial> finds approved TC by numeric bookSerial', async () => {
+    const approvedTc = await TC.findOne({
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+      status: 'approved',
+      bookSerial: { $ne: null },
+    }).lean();
+
+    expect(approvedTc).not.toBeNull();
+
+    const res = await request(app)
+      .get('/api/v1/tcs')
+      .query({ search: String(approvedTc.bookSerial) })
+      .set(tcClerkHeaders);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.some((row) => String(row._id) === String(approvedTc._id))).toBe(true);
+  });
+
+  test('POST /api/v1/tcs and PATCH /api/v1/tcs/:id roll back when audit logging fails', async () => {
+    const freshStudent = await Student.create({
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+      universityId: world.affiliations.SSISM.universityId,
+      courseId: world.courses.SSISM._id,
+      scholarNo: 'TC-AUDIT-ROLLBACK-1',
+      name: 'Audit Rollback Student',
+      fatherName: 'Father Rollback',
+      dob: new Date('2004-03-10'),
+      gender: GENDERS.MALE,
+      category: CATEGORIES.GEN,
+      admissionDate: new Date('2024-07-01'),
+    });
+
+    await createAndClearStudentApplication(freshStudent._id);
+
+    jest.spyOn(AuditLog, 'create').mockRejectedValueOnce(new Error('Simulated TC audit failure'));
+
+    const createFail = await request(app)
+      .post('/api/v1/tcs')
+      .set(tcClerkHeaders)
+      .send({
+        studentId: String(freshStudent._id),
+        reasonForLeaving: 'Course Completed',
+        conduct: 'Good',
+      });
+
+    expect(createFail.status).toBe(500);
+
+    const notCreated = await TC.findOne({
+      tenantId: world.tenantId,
+      studentId: freshStudent._id,
+    }).lean();
+    expect(notCreated).toBeNull();
+
+    // Now create validly, then fail update audit
+    const created = await request(app)
+      .post('/api/v1/tcs')
+      .set(tcClerkHeaders)
+      .send({
+        studentId: String(freshStudent._id),
+        reasonForLeaving: 'Original Reason',
+        conduct: 'Good',
+      })
+      .expect(201);
+
+    jest
+      .spyOn(AuditLog, 'create')
+      .mockRejectedValueOnce(new Error('Simulated TC update audit fail'));
+
+    const updateFail = await request(app)
+      .patch(`/api/v1/tcs/${created.body.data._id}`)
+      .set(tcClerkHeaders)
+      .send({ reasonForLeaving: 'Should Roll Back' });
+
+    expect(updateFail.status).toBe(500);
+
+    const unchanged = await TC.findOne({
+      tenantId: world.tenantId,
+      _id: created.body.data._id,
+    }).lean();
+    expect(unchanged.reasonForLeaving).toBe('Original Reason');
+  });
+
+  test('POST /api/v1/tcs/:id/submit rejects soft-deleted student with 404', async () => {
+    const tempStudent = await Student.create({
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+      universityId: world.affiliations.SSISM.universityId,
+      courseId: world.courses.SSISM._id,
+      scholarNo: 'TC-DEL-SUBMIT-1',
+      name: 'Deleted Submit Student',
+      fatherName: 'Father Del',
+      dob: new Date('2004-04-12'),
+      gender: GENDERS.FEMALE,
+      category: CATEGORIES.GEN,
+      admissionDate: new Date('2024-07-01'),
+    });
+
+    await createAndClearStudentApplication(tempStudent._id);
+
+    const draft = await request(app)
+      .post('/api/v1/tcs')
+      .set(tcClerkHeaders)
+      .send({
+        studentId: String(tempStudent._id),
+        reasonForLeaving: 'Course Completed',
+        conduct: 'Good',
+      })
+      .expect(201);
+
+    await Student.updateOne(
+      { tenantId: world.tenantId, _id: tempStudent._id },
+      { $set: { deletedAt: new Date() } },
+    );
+
+    const submitRes = await request(app)
+      .post(`/api/v1/tcs/${draft.body.data._id}/submit`)
+      .set(tcClerkHeaders)
+      .send({});
+
+    expect(submitRes.status).toBe(404);
+  });
+
+  test('GET /api/v1/tcs/:id/pdf rolls back pdfPrintedAt when audit logging fails', async () => {
+    const approvedTc = await TC.findOne({
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+      status: 'approved',
+      pdfPrintedAt: null,
+    }).lean();
+
+    expect(approvedTc).not.toBeNull();
+
+    jest.spyOn(AuditLog, 'create').mockRejectedValueOnce(new Error('Simulated PDF audit failure'));
+
+    const failRes = await request(app).get(`/api/v1/tcs/${approvedTc._id}/pdf`).set(tcClerkHeaders);
+
+    expect(failRes.status).toBe(500);
+
+    const rolledBackTc = await TC.findOne({
+      tenantId: world.tenantId,
+      _id: approvedTc._id,
+    }).lean();
+    expect(rolledBackTc.pdfPrintedAt).toBeNull();
+    expect(rolledBackTc.pdfPrintedBy).toBeNull();
   });
 });

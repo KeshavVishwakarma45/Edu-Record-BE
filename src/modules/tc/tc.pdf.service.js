@@ -6,7 +6,14 @@ import { ERROR_CODES } from '../../utils/errorCodes.js';
 import { audit } from '../../utils/audit.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { TC_STATUSES } from '../../constants/tcStatuses.js';
-import { findTc, buildPdfData, replaceTemplateValues } from './tc.helpers.js';
+import { TC } from './tc.model.js';
+import {
+  findTc,
+  buildPdfData,
+  replaceTemplateValues,
+  getActorId,
+  ensureSuperAdminReadOnly,
+} from './tc.helpers.js';
 import { File } from '../files/file.model.js';
 import { getStream } from '../../utils/storage.js';
 import { scoped } from '../../utils/scoped.js';
@@ -102,6 +109,7 @@ async function getPdfBrowser() {
 }
 
 export async function generatePdf(req, id) {
+  ensureSuperAdminReadOnly(req);
   const tc = await findTc(req, id);
 
   if (![TC_STATUSES.APPROVED, TC_STATUSES.ISSUED].includes(tc.status)) {
@@ -151,6 +159,29 @@ export async function generatePdf(req, id) {
     `<head><base href="${templateBaseUrl}">`,
   );
 
+  // Atomically claim the single official PDF print slot before rendering.
+  const printedAt = new Date();
+  const claimedTc = await TC.findOneAndUpdate(
+    {
+      ...scoped(req),
+      _id: tc._id,
+      status: { $in: [TC_STATUSES.APPROVED, TC_STATUSES.ISSUED] },
+      pdfPrintedAt: null,
+    },
+    {
+      $set: {
+        pdfPrintedAt: printedAt,
+        pdfPrintedBy: getActorId(req),
+        updatedBy: getActorId(req),
+      },
+    },
+    { returnDocument: 'after' },
+  );
+
+  if (!claimedTc) {
+    throw ApiError.conflict('Official TC PDF has already been printed');
+  }
+
   let releasePdfSlot;
   let page;
   let pdfBuffer;
@@ -175,7 +206,17 @@ export async function generatePdf(req, id) {
       margin: { top: '8mm', right: '8mm', bottom: '8mm', left: '8mm' },
       timeout: 30000,
     });
+
+    await audit(req, AUDIT_ACTIONS.TC_PDF_GENERATED, ENTITY, tc._id, null, {
+      status: tc.status,
+      refNo: tc.refNo,
+      generatedAt: printedAt,
+    });
   } catch (error) {
+    await TC.updateOne(
+      { ...scoped(req), _id: tc._id, pdfPrintedAt: printedAt },
+      { $set: { pdfPrintedAt: null, pdfPrintedBy: null } },
+    ).catch(() => {});
     if (error instanceof ApiError) throw error;
     throw new ApiError(
       500,
@@ -186,12 +227,6 @@ export async function generatePdf(req, id) {
     await page?.close().catch(() => {});
     releasePdfSlot?.();
   }
-
-  await audit(req, AUDIT_ACTIONS.TC_PDF_GENERATED, ENTITY, tc._id, null, {
-    status: tc.status,
-    refNo: tc.refNo,
-    generatedAt: new Date(),
-  });
 
   return pdfBuffer;
 }

@@ -7,6 +7,7 @@ import { ClearanceApplication } from '../clearance/clearanceApplication.model.js
 import { ApiError } from '../../utils/ApiError.js';
 import { scoped } from '../../utils/scoped.js';
 import { audit } from '../../utils/audit.js';
+import { withTransaction } from '../../utils/transaction.js';
 import { searchFilter, sortOption, pageOptions } from '../../utils/listQuery.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { TC_STATUSES, ACTIVE_TC_STATUSES } from '../../constants/tcStatuses.js';
@@ -16,7 +17,7 @@ import {
 } from '../../constants/clearanceStatuses.js';
 import { STUDENT_STATUSES } from '../../constants/statuses.js';
 import { validateMandatoryClearances } from '../clearance/clearance.service.js';
-import { getActorId, findTc } from './tc.helpers.js';
+import { getActorId, findTc, ensureSuperAdminReadOnly } from './tc.helpers.js';
 
 export async function checkEligibility(req, studentId) {
   // 1. Fetch student within the current tenant and institute scope.
@@ -190,6 +191,7 @@ export async function getTCData(req, studentId) {
 // -------------------------------------------------------------------
 
 export async function createTC(req, body) {
+  ensureSuperAdminReadOnly(req);
   const { studentId, reasonForLeaving = '', conduct = '' } = body;
 
   // 1. Fetch student within current institute scope.
@@ -230,19 +232,29 @@ export async function createTC(req, body) {
     throw ApiError.conflict('A clearance application is required before creating a TC draft');
   }
 
-  // 5. Create TC in draft status and link the clearance application.
+  // 5. Create TC in draft status and link the clearance application atomically with audit.
   // Spread scoped(req) last to enforce tenant isolation.
-  let tc;
   try {
-    tc = await TC.create({
-      studentId: student._id,
-      clearanceApplicationId: eligibility.clearanceApplicationId,
-      reasonForLeaving,
-      conduct,
-      status: TC_STATUSES.DRAFT,
-      createdBy: getActorId(req),
-      updatedBy: getActorId(req),
-      ...scoped(req),
+    return await withTransaction(async (session) => {
+      const [tc] = await TC.create(
+        [
+          {
+            studentId: student._id,
+            clearanceApplicationId: eligibility.clearanceApplicationId,
+            reasonForLeaving,
+            conduct,
+            status: TC_STATUSES.DRAFT,
+            createdBy: getActorId(req),
+            updatedBy: getActorId(req),
+            ...scoped(req),
+          },
+        ],
+        { session },
+      );
+
+      await audit(req, AUDIT_ACTIONS.CREATE, 'tc', tc._id, null, tc, session);
+
+      return tc;
     });
   } catch (error) {
     if (error?.code === 11000) {
@@ -252,11 +264,6 @@ export async function createTC(req, body) {
     }
     throw error;
   }
-
-  // 6. Record creation in audit log.
-  await audit(req, AUDIT_ACTIONS.CREATE, 'tc', tc._id, null, tc);
-
-  return tc;
 }
 
 // -------------------------------------------------------------------
@@ -285,9 +292,15 @@ export async function listTCs(req) {
       ...searchFilter(search, ['name', 'scholarNo', 'enrollmentNo', 'rollNo']),
     }).distinct('_id');
 
-    const tcSearch = searchFilter(search, ['refNo', 'bookSerial']);
+    const tcSearch = searchFilter(search, ['refNo']);
+    const trimmedSearch = search.trim();
+    const serialFilter = /^\d+$/.test(trimmedSearch) ? [{ bookSerial: Number(trimmedSearch) }] : [];
 
-    filter.$or = [...(tcSearch.$or || []), { studentId: { $in: matchingStudents } }];
+    filter.$or = [
+      ...(tcSearch.$or || []),
+      ...serialFilter,
+      { studentId: { $in: matchingStudents } },
+    ];
   }
 
   // Pagination.
@@ -373,24 +386,35 @@ export async function getTCById(req, id) {
 // -------------------------------------------------------------------
 
 export async function updateTC(req, id, changes) {
-  const tc = await findTc(req, id);
+  ensureSuperAdminReadOnly(req);
 
-  if (tc.status !== TC_STATUSES.DRAFT) {
-    throw ApiError.conflict('Only draft TCs can be updated');
-  }
-  const before = tc.toObject();
+  return withTransaction(async (session) => {
+    const tc = await findTc(req, id, session);
 
-  const updates = {};
-  if (changes.reasonForLeaving !== undefined) {
-    updates.reasonForLeaving = changes.reasonForLeaving;
-  }
-  if (changes.conduct !== undefined) {
-    updates.conduct = changes.conduct;
-  }
+    if (tc.status !== TC_STATUSES.DRAFT) {
+      throw ApiError.conflict('Only draft TCs can be updated');
+    }
+    const before = tc.toObject();
 
-  tc.set(updates);
-  tc.updatedBy = getActorId(req);
-  await tc.save();
-  await audit(req, AUDIT_ACTIONS.UPDATE, 'tc', tc._id, before, tc);
-  return tc;
+    const updates = { updatedBy: getActorId(req) };
+    if (changes.reasonForLeaving !== undefined) {
+      updates.reasonForLeaving = changes.reasonForLeaving;
+    }
+    if (changes.conduct !== undefined) {
+      updates.conduct = changes.conduct;
+    }
+
+    const updatedTc = await TC.findOneAndUpdate(
+      { ...scoped(req), _id: id, status: TC_STATUSES.DRAFT },
+      { $set: updates },
+      { session, returnDocument: 'after', runValidators: true },
+    );
+
+    if (!updatedTc) {
+      throw ApiError.conflict('Only draft TCs can be updated');
+    }
+
+    await audit(req, AUDIT_ACTIONS.UPDATE, 'tc', updatedTc._id, before, updatedTc, session);
+    return updatedTc;
+  });
 }

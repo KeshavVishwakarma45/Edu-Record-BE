@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { Result } from './result.model.js';
 import { Student } from '../students/student.model.js';
 import { Course } from '../courses/course.model.js';
@@ -6,6 +7,7 @@ import { ApiError } from '../../utils/ApiError.js';
 import { scoped } from '../../utils/scoped.js';
 import { findScopedOr404 } from '../../utils/findScoped.js';
 import { audit } from '../../utils/audit.js';
+import { withTransaction } from '../../utils/transaction.js';
 
 import { searchFilter, sortOption, pageOptions } from '../../utils/listQuery.js';
 
@@ -46,7 +48,7 @@ async function checkStudent(req, studentId) {
     ...scoped(req),
     _id: studentId,
     deletedAt: null,
-  }).select('_id');
+  }).select('_id courseId');
 
   if (!student) {
     throw ApiError.badRequest('Please correct the highlighted fields', [
@@ -97,8 +99,17 @@ function checkAtktSubjects(resultStatus, atktSubjects) {
 // Create an individual student result.
 export async function create(req, data) {
   ensureResultsAccess(req, 'write');
-  await checkStudent(req, data.studentId);
+  const student = await checkStudent(req, data.studentId);
   await checkCourse(req, data.courseId);
+
+  if (String(student.courseId) !== String(data.courseId)) {
+    throw ApiError.badRequest('Please correct the highlighted fields', [
+      {
+        field: 'courseId',
+        message: "Course does not match the student's enrolled course",
+      },
+    ]);
+  }
 
   checkAtktSubjects(data.resultStatus, data.atktSubjects);
 
@@ -116,16 +127,24 @@ export async function create(req, data) {
   }
 
   try {
-    const result = await Result.create({
-      ...data,
-      ...scoped(req),
-      createdBy: req.user.id,
-      updatedBy: req.user.id,
+    return await withTransaction(async (session) => {
+      const [result] = await Result.create(
+        [
+          {
+            ...data,
+            atktSubjects: data.resultStatus === RESULT_STATUSES.ATKT ? data.atktSubjects : [],
+            ...scoped(req),
+            createdBy: req.user.id,
+            updatedBy: req.user.id,
+          },
+        ],
+        { session },
+      );
+
+      await audit(req, AUDIT_ACTIONS.CREATE, ENTITY, result._id, null, result, session);
+
+      return result;
     });
-
-    await audit(req, AUDIT_ACTIONS.CREATE, ENTITY, result._id, null, result);
-
-    return result;
   } catch (error) {
     // Database unique index is the final duplicate protection.
     if (error.code === 11000) {
@@ -145,29 +164,43 @@ export async function getById(req, id) {
 // Update permitted result fields.
 export async function update(req, id, changes) {
   ensureResultsAccess(req, 'write');
-  const result = await getById(req, id);
+  await getById(req, id);
 
-  const finalStatus = changes.resultStatus ?? result.resultStatus;
-  const finalSubjects = changes.atktSubjects ?? result.atktSubjects;
+  return withTransaction(async (session) => {
+    const result = await Result.findOne({ ...scoped(req), _id: id }).session(session);
+    if (!result) {
+      throw ApiError.notFound('Result not found');
+    }
 
-  checkAtktSubjects(finalStatus, finalSubjects);
+    const finalStatus = changes.resultStatus ?? result.resultStatus;
+    const finalSubjects = changes.atktSubjects ?? result.atktSubjects;
 
-  const before = result.toObject();
+    checkAtktSubjects(finalStatus, finalSubjects);
 
-  result.set(changes);
-  result.updatedBy = req.user.id;
+    const before = result.toObject();
+    const nextChanges = { ...changes };
+    if (finalStatus !== RESULT_STATUSES.ATKT) {
+      nextChanges.atktSubjects = [];
+    }
 
-  await result.save();
+    result.set(nextChanges);
+    result.updatedBy = req.user.id;
 
-  await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, result._id, before, result);
+    await result.save({ session });
 
-  return result;
+    await audit(req, AUDIT_ACTIONS.UPDATE, ENTITY, result._id, before, result, session);
+
+    return result;
+  });
 }
 
 // Retrieve a student's result for a particular exam.
 export async function getStudentResult(req, studentId, { examTerm, session }) {
   ensureResultsAccess(req, 'read');
-  await findScopedOr404(req, Student, studentId, 'student');
+  const student = await findScopedOr404(req, Student, studentId, 'student');
+  if (student.deletedAt) {
+    throw ApiError.notFound('Student not found');
+  }
 
   const result = await Result.findOne({
     ...scoped(req),
@@ -236,7 +269,14 @@ export async function getSummary(req) {
     ...scoped(req),
   };
 
-  if (courseId) match.courseId = courseId;
+  if (courseId) {
+    if (!mongoose.isValidObjectId(courseId)) {
+      throw ApiError.badRequest('Please correct the highlighted fields', [
+        { field: 'courseId', message: 'Course ID must be a valid id' },
+      ]);
+    }
+    match.courseId = new mongoose.Types.ObjectId(String(courseId));
+  }
   if (examTerm) match.examTerm = examTerm;
   if (session) match.session = session;
 

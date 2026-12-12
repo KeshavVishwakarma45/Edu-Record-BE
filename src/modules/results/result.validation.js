@@ -1,5 +1,5 @@
 import Joi from 'joi';
-import { objectId } from '../../utils/validators.js';
+import { objectId, listQuery } from '../../utils/validators.js';
 import { RESULT_STATUSES, RESULT_STATUS_LIST } from '../../constants/resultStatuses.js';
 
 // Reusable fields for Result creation and updates
@@ -58,3 +58,26 @@ export const updateResultSchema = Joi.object({
   cgpa: resultFields.cgpa,
   resultDate: resultFields.resultDate,
 }).min(1);
+
+const RESULT_SORT_FIELDS = ['resultDate', 'examTerm', 'session', 'resultStatus', 'createdAt'];
+
+export const listResultsQuery = listQuery(RESULT_SORT_FIELDS, {
+  studentId: objectId().label('Student ID'),
+  courseId: objectId().label('Course ID'),
+  examTerm: Joi.string().trim().max(30).label('Exam term'),
+  session: Joi.string().trim().max(30).label('Academic session'),
+  resultStatus: Joi.string()
+    .valid(...RESULT_STATUS_LIST)
+    .label('Result status'),
+}).keys({
+  sort: Joi.string()
+    .valid(...RESULT_SORT_FIELDS.flatMap((field) => [field, `-${field}`]))
+    .default('-resultDate'),
+});
+
+export const resultSummaryQuery = Joi.object({
+  courseId: objectId().label('Course ID'),
+  examTerm: Joi.string().trim().max(30).label('Exam term'),
+  session: Joi.string().trim().max(30).label('Academic session'),
+  instituteId: objectId().allow(''),
+});

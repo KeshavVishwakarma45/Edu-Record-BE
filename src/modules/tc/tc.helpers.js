@@ -8,6 +8,13 @@ export function getActorId(req) {
   return req.user?.id;
 }
 
+// Super Admin has read-only access to TC operations (consistent with Clearance ADR-018).
+export function ensureSuperAdminReadOnly(req) {
+  if (req.user?.isSuperAdmin) {
+    throw ApiError.forbidden('Super Admin has view-only access to TC operations');
+  }
+}
+
 export function getClearanceApplicationId(tc) {
   if (!tc.clearanceApplicationId) {
     throw ApiError.badRequest('Clearance application is not linked with this TC');

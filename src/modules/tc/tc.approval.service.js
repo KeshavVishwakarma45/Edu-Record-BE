@@ -10,12 +10,18 @@ import { nextNumber } from '../../utils/counter.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { TC_STATUSES } from '../../constants/tcStatuses.js';
 import { STUDENT_STATUSES } from '../../constants/statuses.js';
-import { getActorId, findTc, checkMandatoryClearances } from './tc.helpers.js';
+import {
+  getActorId,
+  findTc,
+  checkMandatoryClearances,
+  ensureSuperAdminReadOnly,
+} from './tc.helpers.js';
 import { Affiliation } from '../institutes/affiliation.model.js';
 import { University } from '../institutes/university.model.js';
 const ENTITY = 'tc';
 
 export async function approve(req, id) {
+  ensureSuperAdminReadOnly(req);
   return withTransaction(async (session) => {
     const tc = await findTc(req, id, session);
 

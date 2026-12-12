@@ -1,9 +1,11 @@
 // Admins manage the staff of their institute (or unit): invite by link, change role, remove
 // access. Only the Super Admin can disable accounts or change other admins' limits.
+import { jest } from '@jest/globals';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { User } from '../src/modules/users/user.model.js';
 import { Role } from '../src/modules/roles/role.model.js';
+import { AuditLog } from '../src/modules/audit/auditLog.model.js';
 import { OWNER_TYPES } from '../src/constants/ownerTypes.js';
 import { PERMISSIONS } from '../src/constants/permissions.js';
 import { USER_STATUSES } from '../src/constants/statuses.js';
@@ -209,4 +211,93 @@ test('Department In-charge cannot be invited with multiple departments', async (
     });
 
   expect(res.status).toBe(400);
+});
+
+test('SSISM admin cannot generate setup-link for a multi-institute user (cross-institute takeover)', async () => {
+  const multiUser = await User.create({
+    tenantId: world.tenantId,
+    name: 'Multi Institute Staff',
+    email: 'multi.inst@singaji.test',
+    status: USER_STATUSES.ACTIVE,
+    access: [
+      {
+        ownerType: OWNER_TYPES.INSTITUTE,
+        ownerId: world.institutes.ssism._id,
+        roleId: world.roles.SSISM['TC Clerk']._id,
+      },
+      {
+        ownerType: OWNER_TYPES.INSTITUTE,
+        ownerId: world.institutes.ssec._id,
+        roleId: world.roles.SSEC.Principal._id,
+      },
+    ],
+  });
+
+  const adminRes = await request(app)
+    .post(`/api/v1/users/${multiUser._id}/setup-link`)
+    .set(ssismAdmin);
+  expect(adminRes.status).toBe(403);
+
+  const superAdmin = await headersFor(app, world.users.superAdmin, world.institutes.ssism);
+  const superRes = await request(app)
+    .post(`/api/v1/users/${multiUser._id}/setup-link`)
+    .set(superAdmin);
+  expect(superRes.status).toBe(200);
+});
+
+test('inviting a disabled user into another institute is rejected with 400', async () => {
+  const disabledUser = await User.create({
+    tenantId: world.tenantId,
+    name: 'Disabled Staff',
+    email: 'disabled.invite@singaji.test',
+    status: USER_STATUSES.DISABLED,
+    access: [
+      {
+        ownerType: OWNER_TYPES.INSTITUTE,
+        ownerId: world.institutes.ssec._id,
+        roleId: world.roles.SSEC['TC Clerk']._id,
+      },
+    ],
+  });
+
+  const res = await request(app)
+    .post('/api/v1/users/invite')
+    .set(ssismAdmin)
+    .send({
+      name: disabledUser.name,
+      email: disabledUser.email,
+      roleId: String(world.roles.SSISM['TC Clerk']._id),
+    });
+
+  expect(res.status).toBe(400);
+});
+
+test('POST /auth/setup/:token rolls back activation when audit logging fails', async () => {
+  const inviteRes = await request(app)
+    .post('/api/v1/users/invite')
+    .set(ssismAdmin)
+    .send({
+      name: 'Setup Rollback User',
+      email: 'setup.rollback@ssism.test',
+      roleId: String(world.roles.SSISM['Exam Clerk']._id),
+    })
+    .expect(201);
+
+  const token = tokenOf(inviteRes.body.data.inviteLink);
+  const spy = jest
+    .spyOn(AuditLog, 'create')
+    .mockRejectedValueOnce(new Error('Simulated setup audit failure'));
+
+  try {
+    const failRes = await request(app)
+      .post(`/api/v1/auth/setup/${token}`)
+      .send({ password: 'ValidPassword@1' });
+    expect(failRes.status).toBe(500);
+
+    // Token must still be valid and usable after rollback
+    const check = await request(app).get(`/api/v1/auth/setup/${token}`);
+    expect(check.status).toBe(200);
+  } finally {
+    spy.mockRestore();
+  }
 });
