@@ -103,7 +103,7 @@ router.get(
   '/:id/pdf',
   auth,
   tenantScope,
-  requirePermission(PERMISSIONS.TC_READ),
+  requirePermission(PERMISSIONS.TC_ISSUE),
   tcPdfLimiter,
   validate({ params: tcIdParams }),
   controller.pdf,

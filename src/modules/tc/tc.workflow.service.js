@@ -10,12 +10,18 @@ import { withTransaction } from '../../utils/transaction.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { TC_STATUSES } from '../../constants/tcStatuses.js';
 import { STUDENT_STATUSES } from '../../constants/statuses.js';
-import { getActorId, findTc, checkMandatoryClearances } from './tc.helpers.js';
+import {
+  getActorId,
+  findTc,
+  checkMandatoryClearances,
+  ensureSuperAdminReadOnly,
+} from './tc.helpers.js';
 import * as storage from '../../utils/storage.js';
 
 const ENTITY = 'tc';
 
 export async function submit(req, id) {
+  ensureSuperAdminReadOnly(req);
   return withTransaction(async (session) => {
     const tc = await findTc(req, id, session);
 
@@ -34,6 +40,7 @@ export async function submit(req, id) {
     const student = await Student.findOne({
       ...scoped(req),
       _id: tc.studentId,
+      deletedAt: null,
     }).session(session);
 
     if (!student) {
@@ -79,6 +86,7 @@ export async function submit(req, id) {
 // --------------------------------------------------
 
 export async function reject(req, id) {
+  ensureSuperAdminReadOnly(req);
   const rejectionReason = req.body?.rejectionReason?.trim();
 
   if (!rejectionReason) {
@@ -138,6 +146,7 @@ export async function reject(req, id) {
 // --------------------------------------------------
 
 export async function createSeries(req, data) {
+  ensureSuperAdminReadOnly(req);
   if (data.kind === 'ref') {
     const course = await Course.findOne({
       ...scoped(req),
@@ -182,6 +191,7 @@ export async function createSeries(req, data) {
 // --------------------------------------------------
 
 export async function cancel(req, id, cancellationReason) {
+  ensureSuperAdminReadOnly(req);
   return withTransaction(async (session) => {
     const tc = await findTc(req, id, session);
 
@@ -268,6 +278,7 @@ export async function cancel(req, id, cancellationReason) {
 // --------------------------------------------------
 
 export async function issue(req, id) {
+  ensureSuperAdminReadOnly(req);
   const handoverPhoto = req.files?.handoverPhoto?.[0];
   const receiverSignature = req.files?.receiverSignature?.[0];
 
@@ -308,6 +319,7 @@ export async function issue(req, id) {
       const student = await Student.findOne({
         ...scoped(req),
         _id: tc.studentId,
+        deletedAt: null,
       }).session(session);
 
       if (!student) {

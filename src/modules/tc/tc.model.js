@@ -139,6 +139,17 @@ const tcSchema = new mongoose.Schema(
       default: null,
     },
 
+    pdfPrintedAt: {
+      type: Date,
+      default: null,
+    },
+
+    pdfPrintedBy: {
+      type: ObjectId,
+      ref: 'User',
+      default: null,
+    },
+
     cancelledBy: {
       type: ObjectId,
       ref: 'User',

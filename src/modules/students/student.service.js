@@ -18,6 +18,7 @@ import { ClearanceItem } from '../clearance/clearanceItem.model.js';
 import { InwardBatch, InwardDocument } from '../inward/inward.model.js';
 import { Document } from '../documents/document.model.js';
 import { Handover } from '../documents/handover.model.js';
+import { Result } from '../results/result.model.js';
 import { COURSE_PATTERNS } from '../../constants/coursePatterns.js';
 import { CATEGORIES } from '../../constants/categories.js';
 import { GENDERS } from '../../constants/genders.js';
@@ -481,6 +482,9 @@ export async function importStudents(req) {
     (c) => new RegExp(`^${escapeRegex(c.studentData.scholarNo)}$`, 'i'),
   );
   const candidateEnrollments = candidates.map((c) => c.studentData.enrollmentNo).filter(Boolean);
+  const enrollmentRegexes = candidateEnrollments.map(
+    (enrollment) => new RegExp(`^${escapeRegex(enrollment)}$`, 'i'),
+  );
 
   const [existingScholars, existingEnrollments] = await Promise.all([
     Student.find({
@@ -489,10 +493,10 @@ export async function importStudents(req) {
     })
       .select('scholarNo')
       .lean(),
-    candidateEnrollments.length
+    enrollmentRegexes.length
       ? Student.find({
           tenantId: req.scope.tenantId,
-          enrollmentNo: { $in: candidateEnrollments },
+          enrollmentNo: { $in: enrollmentRegexes },
         })
           .select('universityId enrollmentNo')
           .lean()
@@ -501,7 +505,7 @@ export async function importStudents(req) {
 
   const existingScholarSet = new Set(existingScholars.map((s) => s.scholarNo.toLowerCase()));
   const existingEnrollmentSet = new Set(
-    existingEnrollments.map((s) => `${String(s.universityId)}:${s.enrollmentNo}`),
+    existingEnrollments.map((s) => `${String(s.universityId)}:${s.enrollmentNo.toLowerCase()}`),
   );
 
   const toCreate = [];
@@ -517,7 +521,7 @@ export async function importStudents(req) {
     if (
       candidate.studentData.enrollmentNo &&
       existingEnrollmentSet.has(
-        `${String(candidate.universityId)}:${candidate.studentData.enrollmentNo}`,
+        `${String(candidate.universityId)}:${candidate.studentData.enrollmentNo.toLowerCase()}`,
       )
     ) {
       errors.push({
@@ -541,14 +545,23 @@ export async function importStudents(req) {
       updatedBy: req.user.id,
     }));
 
-    const createdStudents = await withTransaction(async (session) => {
-      const inserted = await Student.create(docs, { session, ordered: true });
-      for (const created of inserted) {
-        await audit(req, AUDIT_ACTIONS.CREATE, 'student', created._id, null, created, session);
+    try {
+      const createdStudents = await withTransaction(async (session) => {
+        const inserted = await Student.create(docs, { session, ordered: true });
+        for (const created of inserted) {
+          await audit(req, AUDIT_ACTIONS.CREATE, 'student', created._id, null, created, session);
+        }
+        return inserted;
+      });
+      importedCount = createdStudents.length;
+    } catch (error) {
+      if (error?.code === 11000) {
+        throw ApiError.conflict(
+          'Duplicate scholar number or enrollment number detected during import',
+        );
       }
-      return inserted;
-    });
-    importedCount = createdStudents.length;
+      throw error;
+    }
   }
 
   errors.sort((a, b) => a.row - b.row);
@@ -690,7 +703,7 @@ export async function create(req, data) {
     const existingEnrollment = await Student.exists({
       tenantId: req.scope.tenantId,
       universityId,
-      enrollmentNo: data.enrollmentNo,
+      enrollmentNo: new RegExp(`^${escapeRegex(data.enrollmentNo)}$`, 'i'),
     });
 
     if (existingEnrollment) {
@@ -700,19 +713,42 @@ export async function create(req, data) {
     }
   }
 
-  const student = await Student.create({
-    ...data,
-    semester,
-    academicYear,
-    universityId,
-    ...scoped(req),
-    createdBy: req.user.id,
-    updatedBy: req.user.id,
-  });
+  try {
+    return await withTransaction(async (session) => {
+      const [student] = await Student.create(
+        [
+          {
+            ...data,
+            semester,
+            academicYear,
+            universityId,
+            ...scoped(req),
+            createdBy: req.user.id,
+            updatedBy: req.user.id,
+          },
+        ],
+        { session },
+      );
 
-  await audit(req, AUDIT_ACTIONS.CREATE, ENTITY, student._id, null, student);
+      await audit(req, AUDIT_ACTIONS.CREATE, ENTITY, student._id, null, student, session);
 
-  return student;
+      return student;
+    });
+  } catch (error) {
+    if (error?.code === 11000) {
+      const isEnrollment = Boolean(error?.keyPattern?.enrollmentNo);
+      throw ApiError.conflict(
+        isEnrollment ? 'Enrollment number already exists' : 'Scholar number already exists',
+        [
+          {
+            field: isEnrollment ? 'enrollmentNo' : 'scholarNo',
+            message: 'Already exists',
+          },
+        ],
+      );
+    }
+    throw error;
+  }
 }
 // PATCH /api/v1/students/:id
 export async function update(req, studentId, data) {
@@ -831,7 +867,7 @@ export async function update(req, studentId, data) {
       const existingEnrollment = await Student.exists({
         tenantId: req.scope.tenantId,
         universityId,
-        enrollmentNo,
+        enrollmentNo: new RegExp(`^${escapeRegex(enrollmentNo)}$`, 'i'),
         _id: { $ne: student._id },
       }).session(session);
 
@@ -852,7 +888,23 @@ export async function update(req, studentId, data) {
       updatedBy: req.user.id,
     });
 
-    await student.save({ session });
+    try {
+      await student.save({ session });
+    } catch (error) {
+      if (error?.code === 11000) {
+        const isEnrollment = Boolean(error?.keyPattern?.enrollmentNo);
+        throw ApiError.conflict(
+          isEnrollment ? 'Enrollment number already exists' : 'Scholar number already exists',
+          [
+            {
+              field: isEnrollment ? 'enrollmentNo' : 'scholarNo',
+              message: 'Already exists',
+            },
+          ],
+        );
+      }
+      throw error;
+    }
 
     // Audit and student update commit together.
     await audit(
@@ -912,12 +964,13 @@ export async function remove(req, studentId) {
       InwardDocument.exists({ ...scope, studentId }).session(session),
       Document.exists({ ...scope, studentId }).session(session),
       Handover.exists({ ...scope, studentId }).session(session),
+      Result.exists({ ...scope, studentId }).session(session),
     ];
 
     for (const check of dependencyChecks) {
       if (await check) {
         throw ApiError.conflict(
-          'Cannot delete student with existing TC, clearance, handover, or document records',
+          'Cannot delete student with existing TC, clearance, handover, document, or result records',
         );
       }
     }

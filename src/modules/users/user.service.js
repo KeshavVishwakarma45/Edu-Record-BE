@@ -197,6 +197,9 @@ export async function invite(req, data) {
   const existing = await User.findOne({ tenantId: req.scope.tenantId, email: data.email });
 
   if (existing) {
+    if (existing.status === USER_STATUSES.DISABLED) {
+      throw ApiError.badRequest('Enable this user first');
+    }
     if (existing.access.some(sameOwner(req)) || existing.isSuperAdmin) {
       throw ApiError.conflict('This person already has access here. Change their role instead.', [
         { field: 'email', message: 'Already has access' },
@@ -268,6 +271,11 @@ export async function setupLink(req, id) {
   const user = await getManageableUser(req, id);
   if (user.status === USER_STATUSES.DISABLED) {
     throw ApiError.badRequest('Enable this user first');
+  }
+  if (!req.user.isSuperAdmin && user.access.some((entry) => !sameOwner(req)(entry))) {
+    throw ApiError.forbidden(
+      'Only the Super Admin can reset the password of a user with access to other institutes',
+    );
   }
   return withTransaction(async (session) => {
     const fresh = await User.findOne({ tenantId: req.scope.tenantId, _id: user._id }).session(

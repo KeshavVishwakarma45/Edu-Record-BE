@@ -1,3 +1,4 @@
+import { jest } from '@jest/globals';
 import mongoose from 'mongoose';
 import request from 'supertest';
 
@@ -7,11 +8,13 @@ import { Student } from '../src/modules/students/student.model.js';
 import { TC } from '../src/modules/tc/tc.model.js';
 import { Course } from '../src/modules/courses/course.model.js';
 import { File } from '../src/modules/files/file.model.js';
+import { Result } from '../src/modules/results/result.model.js';
 import { AuditLog } from '../src/modules/audit/auditLog.model.js';
 
 import { CATEGORIES } from '../src/constants/categories.js';
 import { GENDERS } from '../src/constants/genders.js';
 import { AUDIT_ACTIONS } from '../src/constants/auditActions.js';
+import { RESULT_STATUSES } from '../src/constants/resultStatuses.js';
 
 import * as storage from '../src/utils/storage.js';
 
@@ -330,4 +333,120 @@ test('DELETE prevents deleting a course that is used by a student', async () => 
   });
 
   expect(deleteAudit).toBeNull();
+});
+
+// B-08: Student with existing Result records cannot be deleted
+test('DELETE rejects student deletion when Result records exist', async () => {
+  const student = await createStudent();
+
+  await Result.create({
+    tenantId: world.tenantId,
+    instituteId: student.instituteId,
+    studentId: student._id,
+    courseId: student.courseId,
+    examTerm: 'Sem I',
+    session: '2025-26',
+    resultStatus: RESULT_STATUSES.PASS,
+    resultDate: new Date('2026-06-01'),
+  });
+
+  const response = await request(app).delete(`/api/v1/students/${student._id}`).set(headers);
+
+  expect(response.status).toBe(409);
+  expect(response.body.success).toBe(false);
+
+  const savedStudent = await Student.findOne({
+    tenantId: world.tenantId,
+    _id: student._id,
+  }).lean();
+
+  expect(savedStudent).not.toBeNull();
+  expect(savedStudent.deletedAt).toBeNull();
+});
+
+test('POST /students rolls back student creation when audit logging fails', async () => {
+  const spy = jest
+    .spyOn(AuditLog, 'create')
+    .mockRejectedValueOnce(new Error('Simulated student create audit failure'));
+
+  try {
+    const res = await request(app)
+      .post('/api/v1/students')
+      .set(headers)
+      .send({
+        scholarNo: 'STU-AUDIT-ROLLBACK-1',
+        name: 'Audit Rollback Student',
+        fatherName: 'Father Rollback',
+        dob: '2005-01-15',
+        gender: GENDERS.MALE,
+        category: CATEGORIES.GEN,
+        admissionDate: '2024-07-01',
+        courseId: String(world.courses.SSISM._id),
+      });
+
+    expect(res.status).toBe(500);
+
+    const saved = await Student.findOne({
+      tenantId: world.tenantId,
+      scholarNo: 'STU-AUDIT-ROLLBACK-1',
+    }).lean();
+    expect(saved).toBeNull();
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test('POST and PATCH /students reject case-insensitive duplicate enrollmentNo', async () => {
+  const created = await request(app)
+    .post('/api/v1/students')
+    .set(headers)
+    .send({
+      scholarNo: 'STU-ENR-CI-1',
+      enrollmentNo: 'ENR-CI-100',
+      name: 'First Enrollment Student',
+      fatherName: 'Father One',
+      dob: '2005-01-15',
+      gender: GENDERS.MALE,
+      category: CATEGORIES.GEN,
+      admissionDate: '2024-07-01',
+      courseId: String(world.courses.SSISM._id),
+    });
+  expect(created.status).toBe(201);
+
+  const dupCreate = await request(app)
+    .post('/api/v1/students')
+    .set(headers)
+    .send({
+      scholarNo: 'STU-ENR-CI-2',
+      enrollmentNo: 'enr-ci-100',
+      name: 'Second Enrollment Student',
+      fatherName: 'Father Two',
+      dob: '2005-01-15',
+      gender: GENDERS.FEMALE,
+      category: CATEGORIES.GEN,
+      admissionDate: '2024-07-01',
+      courseId: String(world.courses.SSISM._id),
+    });
+  expect(dupCreate.status).toBe(409);
+
+  const second = await createStudent({ scholarNo: 'STU-ENR-CI-3' });
+  const dupPatch = await request(app)
+    .patch(`/api/v1/students/${second._id}`)
+    .set(headers)
+    .send({ enrollmentNo: 'enr-ci-100' });
+  expect(dupPatch.status).toBe(409);
+});
+
+test('PATCH /students rejects partial date update when admissionDate < dob', async () => {
+  const student = await createStudent({
+    dob: new Date('2005-05-10'),
+    admissionDate: new Date('2024-07-01'),
+  });
+
+  const res = await request(app)
+    .patch(`/api/v1/students/${student._id}`)
+    .set(headers)
+    .send({ admissionDate: '2004-01-01' });
+
+  expect(res.status).toBe(400);
 });

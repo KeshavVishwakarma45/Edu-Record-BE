@@ -10,13 +10,30 @@ const server = createApp().listen(env.PORT, () => {
   console.info(`API running on http://localhost:${env.PORT}/api/v1 (${env.NODE_ENV})`);
 });
 
+const SHUTDOWN_TIMEOUT_MS = 10_000;
+let shuttingDown = false;
+
 // Finish open requests and close the database cleanly on Ctrl+C or when PM2 stops the app
-async function shutdown() {
-  server.close(async () => {
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  const forceTimer = setTimeout(() => {
+    console.error(`Forced shutdown after ${SHUTDOWN_TIMEOUT_MS}ms timeout (${signal})`);
+    process.exit(1);
+  }, SHUTDOWN_TIMEOUT_MS);
+  forceTimer.unref();
+
+  try {
+    await new Promise((resolve) => server.close(resolve));
     await closePdfBrowser();
     await disconnectDB();
+    clearTimeout(forceTimer);
     process.exit(0);
-  });
+  } catch (error) {
+    console.error('Error during shutdown:', error);
+    process.exit(1);
+  }
 }
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

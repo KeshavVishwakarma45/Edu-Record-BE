@@ -27,10 +27,10 @@ if (missing.length > 0) {
   process.exit(1);
 }
 
-// The example secrets are public (they are in .env.example), so they must never reach the pilot server
+// The example secrets are public (they are in .env.example), so reject placeholders in all non-test environments
 const isPlaceholder = (secret) => secret.startsWith('change-me');
 if (
-  process.env.NODE_ENV === 'production' &&
+  process.env.NODE_ENV !== 'test' &&
   (isPlaceholder(process.env.JWT_ACCESS_SECRET) || isPlaceholder(process.env.JWT_REFRESH_SECRET))
 ) {
   console.error('\nSet real JWT_ACCESS_SECRET and JWT_REFRESH_SECRET values in .env.\n');

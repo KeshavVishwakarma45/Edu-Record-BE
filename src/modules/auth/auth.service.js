@@ -6,6 +6,7 @@ import { ERROR_CODES } from '../../utils/errorCodes.js';
 import { accessibleInstitutes } from '../../utils/access.js';
 import { hashToken } from '../../utils/setupLink.js';
 import { audit } from '../../utils/audit.js';
+import { withTransaction } from '../../utils/transaction.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { USER_STATUSES } from '../../constants/statuses.js';
 import { User } from '../users/user.model.js';
@@ -128,7 +129,9 @@ export async function logout(refreshToken) {
 
 export async function me(userId, tenantId) {
   const user = await User.findOne({ _id: userId, tenantId }).lean();
-  if (!user) throw ApiError.unauthenticated('This account is not active');
+  if (!user || user.status !== USER_STATUSES.ACTIVE) {
+    throw ApiError.unauthenticated('This account is not active');
+  }
   return { user: publicUser(user), institutes: await accessibleInstitutes(user) };
 }
 
@@ -159,38 +162,44 @@ export async function checkSetupToken(token) {
 export async function useSetupToken(token, password) {
   const user = await userFromSetupToken(token);
   const passwordHash = await bcrypt.hash(password, BCRYPT_ROUNDS);
-  const updated = await User.findOneAndUpdate(
-    {
-      _id: user._id,
-      tenantId: user.tenantId,
-      setupTokenHash: hashToken(token),
-      setupTokenExpiresAt: { $gt: new Date() },
-      status: { $ne: USER_STATUSES.DISABLED },
-    },
-    {
-      $set: {
-        passwordHash,
-        status: USER_STATUSES.ACTIVE,
-        setupTokenHash: null, // the link works only once
-        setupTokenExpiresAt: null,
+  const updated = await withTransaction(async (session) => {
+    const activated = await User.findOneAndUpdate(
+      {
+        _id: user._id,
+        tenantId: user.tenantId,
+        setupTokenHash: hashToken(token),
+        setupTokenExpiresAt: { $gt: new Date() },
+        status: { $ne: USER_STATUSES.DISABLED },
       },
-      $inc: { tokenVersion: 1 }, // a password change logs out every other session
-    },
-    { returnDocument: 'after' },
-  );
-  if (!updated) {
-    throw ApiError.notFound('This link is not valid or has expired. Ask your admin for a new one.');
-  }
-  await audit(
-    {
-      user: { id: updated._id, tenantId: updated.tenantId },
-      scope: { tenantId: updated.tenantId },
-    },
-    AUDIT_ACTIONS.UPDATE,
-    'auth',
-    updated._id,
-    null,
-    { event: 'password_setup' },
-  );
+      {
+        $set: {
+          passwordHash,
+          status: USER_STATUSES.ACTIVE,
+          setupTokenHash: null, // the link works only once
+          setupTokenExpiresAt: null,
+        },
+        $inc: { tokenVersion: 1 }, // a password change logs out every other session
+      },
+      { session, returnDocument: 'after' },
+    );
+    if (!activated) {
+      throw ApiError.notFound(
+        'This link is not valid or has expired. Ask your admin for a new one.',
+      );
+    }
+    await audit(
+      {
+        user: { id: activated._id, tenantId: activated.tenantId },
+        scope: { tenantId: activated.tenantId },
+      },
+      AUDIT_ACTIONS.UPDATE,
+      'auth',
+      activated._id,
+      null,
+      { event: 'password_setup' },
+      session,
+    );
+    return activated;
+  });
   return startSession(updated);
 }
