@@ -79,6 +79,7 @@ export async function listStudentDocuments(req, studentId) {
     }),
   };
 }
+
 const FILE_PURPOSES = Object.freeze({
   PHOTO: 'handover_photo',
   SIGNATURE: 'handover_signature',
@@ -107,6 +108,7 @@ export async function uploadSignature(req, studentId) {
 export async function uploadReceiverPhoto(req, studentId) {
   return uploadProofFile(req, studentId, FILE_PURPOSES.PHOTO);
 }
+
 export async function submitHandover(req, data) {
   const filter = scoped(req);
 
@@ -280,6 +282,7 @@ export async function submitHandover(req, data) {
     };
   });
 }
+
 export async function listHandoverHistory(req) {
   const { studentId, search, fromDate, toDate, page, limit } = req.query;
 
@@ -338,7 +341,7 @@ export async function listHandoverHistory(req) {
   const [handovers, total] = await Promise.all([
     Handover.find(filter)
       .select(
-        '_id studentId documentIds receiverName receiverType receiverMobile issuedBy handoverAt status',
+        '_id studentId documentIds receiverName receiverType receiverMobile issuedBy handoverAt createdAt status',
       )
       .sort({ handoverAt: -1, _id: -1 })
       .skip(skip)
@@ -377,16 +380,12 @@ export async function listHandoverHistory(req) {
       .lean(),
 
     // Old handover rows may still reference the retired Document collection.
+    // Document schema does not contain batchId, so do not populate it.
     Document.find({
       ...scoped(req),
       _id: { $in: documentIds },
     })
-      .populate({
-        path: 'batchId',
-        select: 'examTerm',
-        match: { tenantId: req.scope.tenantId },
-      })
-      .select('documentType batchId')
+      .select('documentName')
       .lean(),
 
     User.find({
@@ -426,8 +425,16 @@ export async function listHandoverHistory(req) {
     const student = studentMap.get(String(handover.studentId));
     const issuer = staffMap.get(String(handover.issuedBy));
 
-    const timestamp = handover.handoverAt.toISOString();
-    const { handoverDate, handoverTime } = formatIstDateTime(handover.handoverAt);
+    // Legacy records may not have handoverAt.
+    const dateValue = handover.handoverAt ?? handover.createdAt;
+    const date = dateValue ? new Date(dateValue) : null;
+    const isValidDate = date && !Number.isNaN(date.getTime());
+
+    const timestamp = isValidDate ? date.toISOString() : null;
+
+    const { handoverDate, handoverTime } = isValidDate
+      ? formatIstDateTime(date)
+      : { handoverDate: null, handoverTime: null };
 
     return {
       handoverId: String(handover._id),

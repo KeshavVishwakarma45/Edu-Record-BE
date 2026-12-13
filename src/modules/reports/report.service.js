@@ -167,6 +167,7 @@ export async function getNotReceivedDocuments(req) {
           $project: {
             _id: 1,
             status: 1,
+            instituteId: 1,
             documentType: 1,
 
             reason: '$missingDetails.reason',

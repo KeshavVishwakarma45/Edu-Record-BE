@@ -326,7 +326,6 @@ export async function issue(req, id) {
         throw ApiError.notFound('Student not found');
       }
 
-      // TC-2: Prevent issuing another TC to an already-issued student.
       if (student.status === STUDENT_STATUSES.TC_ISSUED) {
         throw ApiError.conflict('Student has already been issued a TC');
       }
@@ -416,22 +415,36 @@ export async function issue(req, id) {
 export async function history(req, id) {
   const tc = await findTc(req, id);
 
-  const logs = await AuditLog.find({
+  // Same student aur same institute ke TC records hi history mein aayenge.
+  const records = await TC.find({
     ...scoped(req),
-    entity: ENTITY,
-    entityId: tc._id,
+    instituteId: tc.instituteId,
+    studentId: tc.studentId,
   })
-    .populate({
-      path: 'userId',
-      select: 'name email',
-      match: { tenantId: req.scope.tenantId },
-    })
-    .sort({ at: 1 })
+    .sort({ updatedAt: -1, createdAt: -1 })
     .lean();
 
-  return logs.map((log) => ({
-    action: log.action,
+  const recordIds = records.map((record) => record._id);
 
+  // In TC records se related audit logs fetch karo.
+  const logs = recordIds.length
+    ? await AuditLog.find({
+        ...scoped(req),
+        entity: ENTITY,
+        entityId: { $in: recordIds },
+      })
+        .populate({
+          path: 'userId',
+          select: 'name email',
+          match: { tenantId: req.scope.tenantId },
+        })
+        .sort({ at: 1 })
+        .lean()
+    : [];
+
+  const auditEvents = logs.map((log) => ({
+    _id: String(log._id),
+    action: log.action,
     performedBy: log.userId
       ? {
           id: log.userId._id,
@@ -439,16 +452,13 @@ export async function history(req, id) {
           email: log.userId.email,
         }
       : null,
-
     timestamp: log.at,
-
     details: {
       before: log.before
         ? {
             status: log.before.status ?? null,
           }
         : null,
-
       after: log.after
         ? {
             status: log.after.status ?? null,
@@ -460,4 +470,26 @@ export async function history(req, id) {
         : null,
     },
   }));
+
+  // Har purane TC record ko history mein ek entry milegi.
+  const recordEvents = records.map((record) => ({
+    _id: `tc-record-${record._id}`,
+    action: `TC record - ${record.status}`,
+    performedBy: null,
+    timestamp: record.updatedAt || record.createdAt,
+    details: {
+      before: null,
+      after: {
+        status: record.status,
+        rejectionReason: record.rejectionReason ?? null,
+        refNo: record.refNo ?? null,
+        bookSerial: record.bookSerial ?? null,
+        receivedBy: record.receivedBy ?? null,
+      },
+    },
+  }));
+
+  return [...auditEvents, ...recordEvents].sort(
+    (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime(),
+  );
 }
