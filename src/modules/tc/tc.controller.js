@@ -5,6 +5,7 @@ import * as draftsService from './tc.drafts.service.js';
 import * as approvalService from './tc.approval.service.js';
 import * as workflowService from './tc.workflow.service.js';
 import * as pdfService from './tc.pdf.service.js';
+import * as previewService from './tc.preview.service.js';
 
 // Eligibility and preview
 export const checkEligibility = asyncHandler(async (req, res) => {
@@ -38,6 +39,17 @@ export const updateTC = asyncHandler(async (req, res) => {
   sendSuccess(res, result);
 });
 
+// Read-only institute-specific template preview
+export const preview = asyncHandler(async (req, res) => {
+  const html = await previewService.previewTc(req, req.params.id);
+
+  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-store, max-age=0');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+
+  res.status(200).send(html);
+});
+
 // TC workflow APIs
 export const submit = asyncHandler(async (req, res) => {
   const result = await workflowService.submit(req, req.params.id);
@@ -56,8 +68,10 @@ export const reject = asyncHandler(async (req, res) => {
 
 export const pdf = asyncHandler(async (req, res) => {
   const pdfBuffer = await pdfService.generatePdf(req, req.params.id);
+
   res.setHeader('Content-Type', 'application/pdf');
   res.setHeader('Content-Disposition', `inline; filename="TC-${req.params.id}.pdf"`);
+
   res.status(200).send(pdfBuffer);
 });
 

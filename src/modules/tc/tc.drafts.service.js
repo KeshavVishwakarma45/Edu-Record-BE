@@ -20,14 +20,12 @@ import { validateMandatoryClearances } from '../clearance/clearance.service.js';
 import { getActorId, findTc, ensureSuperAdminReadOnly } from './tc.helpers.js';
 
 export async function checkEligibility(req, studentId) {
-  // 1. Fetch student within the current tenant and institute scope.
   const student = await Student.findOne({ ...scoped(req), _id: studentId });
-  if (!student) throw ApiError.notFound('Student not found');
-  if (student.deletedAt) {
+
+  if (!student || student.deletedAt) {
     throw ApiError.notFound('Student not found');
   }
 
-  // 2. Fetch mandatory departments from the database.
   const mandatoryDepartments = await Department.find({
     ...scoped(req),
     mandatory: true,
@@ -35,7 +33,6 @@ export async function checkEligibility(req, studentId) {
     .sort({ order: 1, name: 1 })
     .lean();
 
-  // 3. Find latest clearance application for this student.
   const application = await ClearanceApplication.findOne({
     ...scoped(req),
     studentId: student._id,
@@ -44,28 +41,24 @@ export async function checkEligibility(req, studentId) {
     .lean();
 
   if (!application) {
+    const pending = mandatoryDepartments.map((dept) => ({
+      departmentId: dept._id,
+      departmentName: dept.name,
+      status: CLEARANCE_DISPLAY_STATUSES.MISSING,
+      isClear: false,
+    }));
+
     return {
       studentId: student._id,
       eligible: false,
       eligibilityStatus: CLEARANCE_ELIGIBILITY_STATUSES.NO_APPLICATION,
-      pending: mandatoryDepartments.map((dept) => ({
-        departmentId: dept._id,
-        departmentName: dept.name,
-        status: CLEARANCE_DISPLAY_STATUSES.MISSING,
-        isClear: false,
-      })),
-      mandatoryDepartments: mandatoryDepartments.map((dept) => ({
-        departmentId: dept._id,
-        departmentName: dept.name,
-        status: CLEARANCE_DISPLAY_STATUSES.MISSING,
-        isClear: false,
-      })),
+      pending,
+      mandatoryDepartments: pending,
       clearanceCheckAvailable: true,
       clearanceApplicationId: null,
     };
   }
 
-  // 4. Validate mandatory clearances via Clearance module.
   const validation = await validateMandatoryClearances(req, student._id, application._id);
 
   return {
@@ -80,32 +73,33 @@ export async function checkEligibility(req, studentId) {
 }
 
 // -------------------------------------------------------------------
-// getTCData(req, studentId)
-// Fetches student, course, university and clearance details for TC preview (TC-02, BR-12).
+// TC preview data
 // -------------------------------------------------------------------
 
 export async function getTCData(req, studentId) {
-  // 1. Fetch student within current institute scope.
-  const student = await Student.findOne({ ...scoped(req), _id: studentId });
-  if (!student) throw ApiError.notFound('Student not found');
-  if (student.deletedAt) {
+  const student = await Student.findOne({
+    ...scoped(req),
+    _id: studentId,
+  });
+
+  if (!student || student.deletedAt) {
     throw ApiError.notFound('Student not found');
   }
 
-  // 2. Fetch the student's course within the same scope.
   const course = await Course.findOne({
     ...scoped(req),
     _id: student.courseId,
   }).lean();
 
-  // 3. Fetch university for enrollment label (BR-12).
   const university = student.universityId
-    ? await University.findById(student.universityId)
+    ? await University.findOne({
+        ...scoped(req),
+        _id: student.universityId,
+      })
         .select('name shortCode enrollmentLabel')
         .lean()
     : null;
 
-  // 4. Fetch latest clearance application and summary if available.
   const latestApp = await ClearanceApplication.findOne({
     ...scoped(req),
     studentId: student._id,
@@ -114,10 +108,10 @@ export async function getTCData(req, studentId) {
     .lean();
 
   let clearanceSummary = null;
-  const clearanceCheckAvailable = true;
 
   if (latestApp) {
     const clearanceValidation = await validateMandatoryClearances(req, student._id, latestApp._id);
+
     clearanceSummary = {
       applicationId: latestApp._id,
       isEligible: clearanceValidation.isEligibleForTCSubmission,
@@ -133,7 +127,6 @@ export async function getTCData(req, studentId) {
     };
   }
 
-  // 5. Return combined TC preview data.
   return {
     student: {
       _id: student._id,
@@ -151,6 +144,8 @@ export async function getTCData(req, studentId) {
       mobile: student.mobile,
       admissionDate: student.admissionDate,
       batch: student.batch,
+      academicYear: student.academicYear,
+      semester: student.semester,
       branch: student.branch,
       previousSchool: student.previousSchool,
       status: student.status,
@@ -177,36 +172,40 @@ export async function getTCData(req, studentId) {
         }
       : null,
 
-    academicDetails: null,
-    academicDetailsAvailable: false,
+    academicDetails: {
+      academicYear: student.academicYear ?? null,
+      semester: student.semester ?? null,
+      batch: student.batch ?? null,
+    },
+    academicDetailsAvailable: Boolean(student.academicYear || student.semester || student.batch),
 
     clearanceSummary,
-    clearanceCheckAvailable,
+    clearanceCheckAvailable: true,
   };
 }
 
 // -------------------------------------------------------------------
-// createTC(req, body)
-// Creates a new TC draft only when every mandatory clearance is Clear (TC-01).
+// Create TC draft
 // -------------------------------------------------------------------
 
 export async function createTC(req, body) {
   ensureSuperAdminReadOnly(req);
+
   const { studentId, reasonForLeaving = '', conduct = '' } = body;
 
-  // 1. Fetch student within current institute scope.
-  const student = await Student.findOne({ ...scoped(req), _id: studentId });
-  if (!student) throw ApiError.notFound('Student not found');
-  if (student.deletedAt) {
+  const student = await Student.findOne({
+    ...scoped(req),
+    _id: studentId,
+  });
+
+  if (!student || student.deletedAt) {
     throw ApiError.notFound('Student not found');
   }
 
-  // 2. Check if student already has a TC issued.
   if (student.status === STUDENT_STATUSES.TC_ISSUED) {
     throw ApiError.conflict('Transfer Certificate has already been issued for this student');
   }
 
-  // 3. Check if an active TC draft/submission/approval already exists.
   const existingTC = await TC.findOne({
     ...scoped(req),
     studentId: student._id,
@@ -219,7 +218,6 @@ export async function createTC(req, body) {
     );
   }
 
-  // 4. Verify clearance eligibility (SRS TC-01).
   const eligibility = await checkEligibility(req, student._id);
 
   if (!eligibility.eligible) {
@@ -232,8 +230,6 @@ export async function createTC(req, body) {
     throw ApiError.conflict('A clearance application is required before creating a TC draft');
   }
 
-  // 5. Create TC in draft status and link the clearance application atomically with audit.
-  // Spread scoped(req) last to enforce tenant isolation.
   try {
     return await withTransaction(async (session) => {
       const [tc] = await TC.create(
@@ -262,90 +258,147 @@ export async function createTC(req, body) {
         'A Transfer Certificate draft or record already exists for this student',
       );
     }
+
     throw error;
   }
 }
 
 // -------------------------------------------------------------------
-// listTCs(req)
-// Fetches TC records with pagination, search and status filter.
+// List latest TC record per student
+// Older records remain in the database and are available in History.
 // -------------------------------------------------------------------
 
 export async function listTCs(req) {
   const { search, sort, page, limit, status } = req.query;
 
-  // Base filter: current tenant and institute only.
-  const filter = {
+  const baseMatch = {
     ...scoped(req),
   };
 
-  // Optional status filter.
-  if (status) {
-    filter.status = status;
-  }
+  let matchingStudentIds = null;
 
-  // Search in student details, TC reference number and book serial.
   if (search) {
-    const matchingStudents = await Student.find({
+    matchingStudentIds = await Student.find({
       ...scoped(req),
       deletedAt: null,
       ...searchFilter(search, ['name', 'scholarNo', 'enrollmentNo', 'rollNo']),
     }).distinct('_id');
-
-    const tcSearch = searchFilter(search, ['refNo']);
-    const trimmedSearch = search.trim();
-    const serialFilter = /^\d+$/.test(trimmedSearch) ? [{ bookSerial: Number(trimmedSearch) }] : [];
-
-    filter.$or = [
-      ...(tcSearch.$or || []),
-      ...serialFilter,
-      { studentId: { $in: matchingStudents } },
-    ];
   }
 
-  // Pagination.
-  const { skip } = pageOptions(req.query);
+  const pipeline = [
+    { $match: baseMatch },
 
-  // Fetch records and total count.
-  const [rows, total] = await Promise.all([
-    TC.find(filter)
-      .sort(sortOption(sort))
-      .skip(skip)
-      .limit(limit)
-      .populate({
-        path: 'studentId',
-        select: 'name scholarNo enrollmentNo rollNo courseId',
-        match: scoped(req),
-      })
-      .lean(),
+    {
+      $sort: {
+        createdAt: -1,
+        _id: -1,
+      },
+    },
 
-    TC.countDocuments(filter),
-  ]);
+    {
+      $group: {
+        _id: '$studentId',
+        latestRecord: { $first: '$$ROOT' },
+      },
+    },
+
+    {
+      $replaceRoot: {
+        newRoot: '$latestRecord',
+      },
+    },
+  ];
+
+  const latestMatch = {};
+
+  if (status) {
+    latestMatch.status = status;
+  }
+
+  if (search) {
+    const trimmedSearch = search.trim();
+    const escapedSearch = trimmedSearch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const searchConditions = [
+      {
+        refNo: {
+          $regex: escapedSearch,
+          $options: 'i',
+        },
+      },
+    ];
+
+    if (/^\d+$/.test(trimmedSearch)) {
+      searchConditions.push({
+        bookSerial: Number(trimmedSearch),
+      });
+    }
+
+    if (matchingStudentIds?.length) {
+      searchConditions.push({
+        studentId: { $in: matchingStudentIds },
+      });
+    }
+
+    latestMatch.$or = searchConditions;
+  }
+
+  if (Object.keys(latestMatch).length) {
+    pipeline.push({ $match: latestMatch });
+  }
+
+  pipeline.push(
+    { $sort: sortOption(sort) },
+    {
+      $facet: {
+        rows: [{ $skip: pageOptions(req.query).skip }, { $limit: Number(limit) }],
+        total: [{ $count: 'count' }],
+      },
+    },
+  );
+
+  const [result] = await TC.aggregate(pipeline);
+
+  const rows = result?.rows ?? [];
+  const total = result?.total?.[0]?.count ?? 0;
+
+  await TC.populate(rows, {
+    path: 'studentId',
+    select: 'name scholarNo enrollmentNo rollNo courseId academicYear semester batch',
+    match: scoped(req),
+    populate: {
+      path: 'courseId',
+      select: 'name shortCode branch pattern duration',
+      match: scoped(req),
+    },
+  });
 
   return {
     rows,
-    meta: { page, limit, total },
+    meta: {
+      page: Number(page),
+      limit: Number(limit),
+      total,
+    },
   };
 }
 
 // -------------------------------------------------------------------
-// getTCById(req, id)
-// Fetches one TC with student and course details.
+// Get TC details
 // -------------------------------------------------------------------
 
 export async function getTCById(req, id) {
-  // 1. Find TC within current institute scope.
   const tc = await findTc(req, id);
 
-  // Drafts show the current preview. Finalized TCs must never fall back to live
-  // student data: that could display information different from the approved certificate.
   const isFinalized = [TC_STATUSES.APPROVED, TC_STATUSES.ISSUED, TC_STATUSES.CANCELLED].includes(
     tc.status,
   );
+
   if (isFinalized && !tc.snapshot) {
     throw ApiError.conflict('The approved TC snapshot is unavailable; manual review is required');
   }
+
   const preview = isFinalized ? null : await getTCData(req, tc.studentId);
+
   const snapshot = tc.snapshot;
 
   return {
@@ -365,7 +418,8 @@ export async function getTCById(req, id) {
     student: snapshot?.student ?? preview?.student,
     course: snapshot?.course ?? preview?.course,
 
-    academicDetails: preview?.academicDetails ?? null,
+    academicDetails: snapshot?.academicDetails ?? preview?.academicDetails ?? null,
+
     academicDetailsAvailable: preview?.academicDetailsAvailable ?? false,
 
     clearanceSummary: snapshot
@@ -376,13 +430,13 @@ export async function getTCById(req, id) {
           applicationId: tc.clearanceApplicationId,
         }
       : preview?.clearanceSummary,
+
     clearanceCheckAvailable: true,
   };
 }
 
 // -------------------------------------------------------------------
-// updateTC(req, id, changes)
-// Updates an existing TC only when its status is draft (TC-03, TC-06).
+// Update TC draft
 // -------------------------------------------------------------------
 
 export async function updateTC(req, id, changes) {
@@ -394,20 +448,32 @@ export async function updateTC(req, id, changes) {
     if (tc.status !== TC_STATUSES.DRAFT) {
       throw ApiError.conflict('Only draft TCs can be updated');
     }
-    const before = tc.toObject();
 
-    const updates = { updatedBy: getActorId(req) };
+    const before = tc.toObject();
+    const updates = {
+      updatedBy: getActorId(req),
+    };
+
     if (changes.reasonForLeaving !== undefined) {
       updates.reasonForLeaving = changes.reasonForLeaving;
     }
+
     if (changes.conduct !== undefined) {
       updates.conduct = changes.conduct;
     }
 
     const updatedTc = await TC.findOneAndUpdate(
-      { ...scoped(req), _id: id, status: TC_STATUSES.DRAFT },
+      {
+        ...scoped(req),
+        _id: id,
+        status: TC_STATUSES.DRAFT,
+      },
       { $set: updates },
-      { session, returnDocument: 'after', runValidators: true },
+      {
+        session,
+        returnDocument: 'after',
+        runValidators: true,
+      },
     );
 
     if (!updatedTc) {
@@ -415,6 +481,7 @@ export async function updateTC(req, id, changes) {
     }
 
     await audit(req, AUDIT_ACTIONS.UPDATE, 'tc', updatedTc._id, before, updatedTc, session);
+
     return updatedTc;
   });
 }

@@ -58,3 +58,8 @@ export const createTcSeriesSchema = Joi.object({
 
   nextNumber: Joi.number().integer().min(1).required(),
 });
+
+// TC series update: only the next unused number can be changed.
+export const updateTcSeriesSchema = Joi.object({
+  nextNumber: Joi.number().integer().min(1).required(),
+}).min(1);

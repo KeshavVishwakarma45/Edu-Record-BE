@@ -20,6 +20,7 @@ import {
   createTcSeriesSchema,
   cancelTcSchema,
 } from './tc.validation.js';
+
 import * as controller from './tc.controller.js';
 
 const router = Router();
@@ -34,7 +35,7 @@ router.post(
   controller.createSeries,
 );
 
-// Draft creation, listing and retrieval.
+// Draft creation.
 router.post(
   '/',
   auth,
@@ -44,6 +45,7 @@ router.post(
   controller.createTC,
 );
 
+// List TC applications.
 router.get(
   '/',
   auth,
@@ -53,6 +55,18 @@ router.get(
   controller.listTCs,
 );
 
+// Read-only institute-specific template preview.
+// This route must remain separate from the official PDF endpoint.
+router.get(
+  '/:id/preview',
+  auth,
+  tenantScope,
+  requirePermission(PERMISSIONS.TC_READ),
+  validate({ params: tcIdParams }),
+  controller.preview,
+);
+
+// Retrieve one TC.
 router.get(
   '/:id',
   auth,

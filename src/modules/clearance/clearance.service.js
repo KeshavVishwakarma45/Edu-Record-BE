@@ -971,16 +971,37 @@ export async function listAccountsHistory(req) {
 
 // CLR-03: Department In-charge updates assigned clearance.
 // Accounts updates Accounts Department clearance only.
+
+// CLR-03: Department In-charge updates assigned clearance.
+// Accounts updates Accounts Department clearance only.
 export async function updateClearanceItem(req, itemId, changes) {
   ensureSuperAdminReadOnly(req);
 
   const scope = scoped(req);
   const assignedIds = req.scope.departmentIds ?? [];
+  const permissions = req.scope.permissions ?? [];
+
+  const hasAccountsAct = permissions.includes(PERMISSIONS.CLEARANCE_ACCOUNTS_ACT);
 
   let departmentFilter;
   let notFoundMessage;
 
-  if (assignedIds.length > 0) {
+  if (hasAccountsAct) {
+    // Accounts permission must always be restricted to Accounts Department.
+    const accountsDepartment = await ensureAccountsAccess(req, [
+      PERMISSIONS.CLEARANCE_ACCOUNTS_ACT,
+    ]);
+
+    if (
+      assignedIds.length > 0 &&
+      (assignedIds.length !== 1 || String(assignedIds[0]) !== String(accountsDepartment._id))
+    ) {
+      throw ApiError.forbidden('Accounts users can only update Accounts Department clearance');
+    }
+
+    departmentFilter = accountsDepartment._id;
+    notFoundMessage = 'Accounts clearance item not found in this institute';
+  } else if (assignedIds.length > 0) {
     const departmentIds = getAssignedDepartmentIds(req);
 
     const assignedDepartment = await Department.findOne({
@@ -993,28 +1014,21 @@ export async function updateClearanceItem(req, itemId, changes) {
     if (!assignedDepartment) {
       throw ApiError.forbidden('Your assigned department is not available');
     }
+
     const isAccountsDept = isAccountsDepartmentName(assignedDepartment.name);
-    const permissions = req.scope.permissions ?? [];
 
-    const hasAccountsAct = permissions.includes(PERMISSIONS.CLEARANCE_ACCOUNTS_ACT);
-
-    if (isAccountsDept && !hasAccountsAct) {
+    if (isAccountsDept) {
       throw ApiError.forbidden('Accounts Department clearance can only be processed by Accounts');
     }
 
-    if (!isAccountsDept && !permissions.includes(PERMISSIONS.CLEARANCE_ACT)) {
+    if (!permissions.includes(PERMISSIONS.CLEARANCE_ACT)) {
       throw ApiError.forbidden('Your role cannot update this department clearance');
     }
+
     departmentFilter = { $in: departmentIds };
     notFoundMessage = 'Clearance item not found in your assigned department';
   } else {
-    // Accounts workflow.
-    const accountsDepartment = await ensureAccountsAccess(req, [
-      PERMISSIONS.CLEARANCE_ACCOUNTS_ACT,
-    ]);
-
-    departmentFilter = accountsDepartment._id;
-    notFoundMessage = 'Accounts clearance item not found in this institute';
+    throw ApiError.forbidden('Your role cannot update department clearance');
   }
 
   return withTransaction(async (session) => {
@@ -1036,6 +1050,7 @@ export async function updateClearanceItem(req, itemId, changes) {
     const nextAmountDue = changes.amountDue !== undefined ? changes.amountDue : item.amountDue;
 
     const nextStatus = changes.status ?? item.status;
+
     const nextRemark = changes.remark !== undefined ? changes.remark : item.remark;
 
     if (changes.status === CLEARANCE_STATUSES.CLEAR && nextAmountDue > 0) {
@@ -1043,35 +1058,20 @@ export async function updateClearanceItem(req, itemId, changes) {
     }
 
     if (nextStatus === CLEARANCE_STATUSES.NOT_CLEAR && !nextRemark?.trim()) {
-      throw ApiError.badRequest('A reason is required when clearance is marked NOT_CLEAR');
-    }
-
-    if (changes.status !== undefined) {
-      item.status = changes.status;
-    }
-
-    if (changes.remark !== undefined) {
-      item.remark = changes.remark;
+      throw ApiError.badRequest('Remark is required when clearance is NOT_CLEAR');
     }
 
     if (changes.amountDue !== undefined) {
       item.amountDue = changes.amountDue;
-
-      if (changes.amountDue > 0 && item.status === CLEARANCE_STATUSES.CLEAR) {
-        item.status = CLEARANCE_STATUSES.NOT_CLEAR;
-
-        if (!item.remark?.trim()) {
-          item.remark = 'Outstanding dues pending';
-        }
-
-        item.statusUpdatedBy = req.user.id;
-        item.statusUpdatedAt = new Date();
-      }
     }
 
-    if (changes.status !== undefined || changes.remark !== undefined) {
+    if (changes.status !== undefined) {
+      item.status = changes.status;
+      item.remark = nextRemark;
       item.statusUpdatedBy = req.user.id;
       item.statusUpdatedAt = new Date();
+    } else if (changes.remark !== undefined) {
+      item.remark = changes.remark;
     }
 
     item.updatedBy = req.user.id;
@@ -1180,17 +1180,18 @@ export async function getStudentClearance(req, studentId) {
   return { student, applications: result };
 }
 
-// CLR-05: Accounts can view outstanding dues across all departments.
+// CLR-05: Accounts can view dues for Accounts Department only.
 export async function listPendingDues(req) {
-  await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW]);
+  const accountsDepartment = await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW]);
 
   const scope = scoped(req);
 
-  const { search, sort, page, limit, departmentId, fromDate, toDate, includeZero, accountsStatus } =
-    req.query;
+  const { search, sort, page, limit, fromDate, toDate, includeZero, accountsStatus } = req.query;
+
   const filter = {
     ...scope,
     ...(await excludeClosedApplicationFilter(scope)),
+    departmentId: accountsDepartment._id,
     amountDue: includeZero === true || includeZero === 'true' ? { $gte: 0 } : { $gt: 0 },
     ...(accountsStatus
       ? { accountsStatus }
@@ -1198,21 +1199,6 @@ export async function listPendingDues(req) {
         ? {}
         : { accountsStatus: 'PENDING' }),
   };
-  // A requested department must belong to the selected institute.
-  if (departmentId) {
-    const department = await Department.findOne({
-      ...scope,
-      _id: departmentId,
-    })
-      .select('_id')
-      .lean();
-
-    if (!department) {
-      throw ApiError.notFound('Department not found in the selected institute');
-    }
-
-    filter.departmentId = department._id;
-  }
 
   const dateRange = buildDateRange(fromDate, toDate);
 
@@ -1253,14 +1239,16 @@ export async function listPendingDues(req) {
   };
 }
 
-// CLR-05: Count outstanding dues across all departments.
+// CLR-05: Count outstanding dues for Accounts Department only.
 export async function getAccountsPendingCount(req) {
-  await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW]);
+  const accountsDepartment = await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_VIEW]);
+
   const scope = scoped(req);
 
   const pendingCount = await ClearanceItem.countDocuments({
     ...scope,
     ...(await excludeClosedApplicationFilter(scope)),
+    departmentId: accountsDepartment._id,
     amountDue: { $gt: 0 },
     accountsStatus: 'PENDING',
   });
@@ -1268,11 +1256,11 @@ export async function getAccountsPendingCount(req) {
   return { pendingCount };
 }
 
-// CLR-05: Accounts verifies and updates dues for any department
-// within the selected institute. Department status and remark remain separate.
+// CLR-05: Accounts verifies and updates dues for Accounts Department only.
 export async function updateClearanceDues(req, itemId, changes) {
   ensureSuperAdminReadOnly(req);
-  await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_ACT]);
+
+  const accountsDepartment = await ensureAccountsAccess(req, [PERMISSIONS.CLEARANCE_ACCOUNTS_ACT]);
 
   const scope = scoped(req);
 
@@ -1280,11 +1268,13 @@ export async function updateClearanceDues(req, itemId, changes) {
     const item = await ClearanceItem.findOne({
       ...scope,
       _id: itemId,
+      departmentId: accountsDepartment._id,
     }).session(session);
 
     if (!item) {
       await findScopedOr404(req, ClearanceItem, itemId, 'clearance item');
-      throw ApiError.notFound('Clearance item not found in this institute');
+
+      throw ApiError.notFound('Accounts clearance item not found in this institute');
     }
 
     await lockTcForClearanceEdit(req, item.applicationId, session);
@@ -1293,13 +1283,10 @@ export async function updateClearanceDues(req, itemId, changes) {
 
     item.amountDue = changes.amountDue;
 
-    // Accounts verification is tracked independently from department clearance.
     if (changes.remark !== undefined) {
       item.accountsRemark = changes.remark;
     }
 
-    // Zero dues do not automatically mean Accounts has verified a positive amount.
-    // A positive amount entered/confirmed by Accounts is marked VERIFIED.
     if (changes.amountDue > 0) {
       item.accountsStatus = 'VERIFIED';
     }
@@ -1307,7 +1294,6 @@ export async function updateClearanceDues(req, itemId, changes) {
     item.accountsUpdatedBy = req.user.id;
     item.accountsUpdatedAt = new Date();
 
-    // Preserve department clearance logic if a new outstanding amount is entered.
     if (changes.amountDue > 0 && item.status === CLEARANCE_STATUSES.CLEAR) {
       item.status = CLEARANCE_STATUSES.NOT_CLEAR;
 

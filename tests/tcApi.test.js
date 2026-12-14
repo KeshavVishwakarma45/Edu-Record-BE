@@ -941,6 +941,33 @@ describe('Stage 2 TC security policies (SEC-26, CLR-7 / SEC-27)', () => {
     expect(statuses).toEqual([200, 409]);
   });
 
+  test('TC number series can be listed and safely advanced by an institute admin', async () => {
+    const createRes = await request(app)
+      .post('/api/v1/tcs/series')
+      .set(ssismAdminHeaders)
+      .send({ kind: 'ref', courseShortCode: 'BCA', year: 2099, nextNumber: 1 });
+    expect(createRes.status).toBe(201);
+
+    const listRes = await request(app).get('/api/v1/tcs/series').set(ssismAdminHeaders);
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.data).toEqual(
+      expect.arrayContaining([expect.objectContaining({ _id: createRes.body.data._id })]),
+    );
+
+    const updateRes = await request(app)
+      .patch(`/api/v1/tcs/series/${createRes.body.data._id}`)
+      .set(ssismAdminHeaders)
+      .send({ nextNumber: 2 });
+    expect(updateRes.status).toBe(200);
+    expect(updateRes.body.data.nextNumber).toBe(2);
+
+    const backwardsRes = await request(app)
+      .patch(`/api/v1/tcs/series/${createRes.body.data._id}`)
+      .set(ssismAdminHeaders)
+      .send({ nextNumber: 1 });
+    expect(backwardsRes.status).toBe(409);
+  });
+
   test('Super Admin has read-only access to TC module and is blocked from all TC writes', async () => {
     const existingTc = await TC.findOne({
       tenantId: world.tenantId,
@@ -961,6 +988,9 @@ describe('Stage 2 TC security policies (SEC-26, CLR-7 / SEC-27)', () => {
       .get(`/api/v1/tcs/${existingTc._id}/history`)
       .set(ssismSuperAdminHeaders);
     expect(historyRes.status).toBe(200);
+
+    const seriesListRes = await request(app).get('/api/v1/tcs/series').set(ssismSuperAdminHeaders);
+    expect(seriesListRes.status).toBe(200);
 
     // Blocked write / mutating routes (including /series and /pdf)
     const createRes = await request(app)
@@ -1012,6 +1042,16 @@ describe('Stage 2 TC security policies (SEC-26, CLR-7 / SEC-27)', () => {
       .set(ssismSuperAdminHeaders)
       .send({ kind: 'serial', nextNumber: 5000 });
     expect(seriesRes.status).toBe(403);
+
+    const existingSeries = await TcSeries.findOne({
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+    }).lean();
+    const updateSeriesRes = await request(app)
+      .patch(`/api/v1/tcs/series/${existingSeries._id}`)
+      .set(ssismSuperAdminHeaders)
+      .send({ nextNumber: existingSeries.nextNumber + 1 });
+    expect(updateSeriesRes.status).toBe(403);
 
     const pdfRes = await request(app)
       .get(`/api/v1/tcs/${existingTc._id}/pdf`)

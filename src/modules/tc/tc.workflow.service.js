@@ -20,8 +20,13 @@ import * as storage from '../../utils/storage.js';
 
 const ENTITY = 'tc';
 
+// --------------------------------------------------
+// Submit TC for approval
+// --------------------------------------------------
+
 export async function submit(req, id) {
   ensureSuperAdminReadOnly(req);
+
   return withTransaction(async (session) => {
     const tc = await findTc(req, id, session);
 
@@ -33,10 +38,7 @@ export async function submit(req, id) {
       throw ApiError.badRequest('Reason for leaving is required');
     }
 
-    if (!tc.conduct?.trim()) {
-      throw ApiError.badRequest('Conduct is required');
-    }
-
+    // Conduct is optional. A blank Conduct field must not block submission.
     const student = await Student.findOne({
       ...scoped(req),
       _id: tc.studentId,
@@ -84,9 +86,12 @@ export async function submit(req, id) {
 }
 
 // --------------------------------------------------
+// Reject TC
+// --------------------------------------------------
 
 export async function reject(req, id) {
   ensureSuperAdminReadOnly(req);
+
   const rejectionReason = req.body?.rejectionReason?.trim();
 
   if (!rejectionReason) {
@@ -144,9 +149,30 @@ export async function reject(req, id) {
 }
 
 // --------------------------------------------------
+// List TC number series
+// Super Admin can read series, but cannot modify them.
+// --------------------------------------------------
+
+export async function listSeries(req) {
+  return TcSeries.find({
+    ...scoped(req),
+  })
+    .sort({
+      kind: 1,
+      courseShortCode: 1,
+      year: 1,
+      createdAt: 1,
+    })
+    .lean();
+}
+
+// --------------------------------------------------
+// Create TC number series
+// --------------------------------------------------
 
 export async function createSeries(req, data) {
   ensureSuperAdminReadOnly(req);
+
   if (data.kind === 'ref') {
     const course = await Course.findOne({
       ...scoped(req),
@@ -189,9 +215,47 @@ export async function createSeries(req, data) {
 }
 
 // --------------------------------------------------
+// Update TC series
+// Only nextNumber can be changed.
+// --------------------------------------------------
+
+export async function updateSeries(req, id, data) {
+  ensureSuperAdminReadOnly(req);
+
+  if (!Number.isInteger(data.nextNumber) || data.nextNumber < 1) {
+    throw ApiError.badRequest('Next number must be a positive integer');
+  }
+
+  return withTransaction(async (session) => {
+    const series = await TcSeries.findOne({
+      ...scoped(req),
+      _id: id,
+    }).session(session);
+
+    if (!series) {
+      throw ApiError.notFound('TC number series not found');
+    }
+
+    const before = series.toObject();
+
+    series.nextNumber = data.nextNumber;
+    series.updatedBy = getActorId(req);
+
+    await series.save({ session });
+
+    await audit(req, AUDIT_ACTIONS.UPDATE, 'tc series', series._id, before, series, session);
+
+    return series;
+  });
+}
+
+// --------------------------------------------------
+// Cancel TC
+// --------------------------------------------------
 
 export async function cancel(req, id, cancellationReason) {
   ensureSuperAdminReadOnly(req);
+
   return withTransaction(async (session) => {
     const tc = await findTc(req, id, session);
 
@@ -276,9 +340,12 @@ export async function cancel(req, id, cancellationReason) {
 }
 
 // --------------------------------------------------
+// Issue TC
+// --------------------------------------------------
 
 export async function issue(req, id) {
   ensureSuperAdminReadOnly(req);
+
   const handoverPhoto = req.files?.handoverPhoto?.[0];
   const receiverSignature = req.files?.receiverSignature?.[0];
 
@@ -411,11 +478,12 @@ export async function issue(req, id) {
 }
 
 // --------------------------------------------------
+// TC History
+// --------------------------------------------------
 
 export async function history(req, id) {
   const tc = await findTc(req, id);
 
-  // Same student aur same institute ke TC records hi history mein aayenge.
   const records = await TC.find({
     ...scoped(req),
     instituteId: tc.instituteId,
@@ -426,7 +494,6 @@ export async function history(req, id) {
 
   const recordIds = records.map((record) => record._id);
 
-  // In TC records se related audit logs fetch karo.
   const logs = recordIds.length
     ? await AuditLog.find({
         ...scoped(req),
@@ -471,7 +538,6 @@ export async function history(req, id) {
     },
   }));
 
-  // Har purane TC record ko history mein ek entry milegi.
   const recordEvents = records.map((record) => ({
     _id: `tc-record-${record._id}`,
     action: `TC record - ${record.status}`,
