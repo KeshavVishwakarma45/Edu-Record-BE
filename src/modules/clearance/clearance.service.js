@@ -1049,7 +1049,14 @@ export async function updateClearanceItem(req, itemId, changes) {
 
     const nextAmountDue = changes.amountDue !== undefined ? changes.amountDue : item.amountDue;
 
-    const nextStatus = changes.status ?? item.status;
+    const amountIncreased = changes.amountDue !== undefined && nextAmountDue > item.amountDue;
+
+    const shouldResetToNotClear =
+      item.status === CLEARANCE_STATUSES.CLEAR && amountIncreased && nextAmountDue > 0;
+
+    const nextStatus = shouldResetToNotClear
+      ? CLEARANCE_STATUSES.NOT_CLEAR
+      : (changes.status ?? item.status);
 
     const nextRemark = changes.remark !== undefined ? changes.remark : item.remark;
 
@@ -1064,9 +1071,8 @@ export async function updateClearanceItem(req, itemId, changes) {
     if (changes.amountDue !== undefined) {
       item.amountDue = changes.amountDue;
     }
-
-    if (changes.status !== undefined) {
-      item.status = changes.status;
+    if (changes.status !== undefined || shouldResetToNotClear) {
+      item.status = nextStatus;
       item.remark = nextRemark;
       item.statusUpdatedBy = req.user.id;
       item.statusUpdatedAt = new Date();

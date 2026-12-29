@@ -62,7 +62,7 @@ export const updateClearanceItemSchema = Joi.object({
 // CLR-05: Accounts updates pending dues.
 export const updateClearanceDuesSchema = Joi.object({
   amountDue: Joi.number().min(0).precision(2).required(),
-  remark: Joi.string().trim().max(500),
+  remark: Joi.string().trim().max(500).allow(''),
 }).unknown(false);
 
 // Route parameters.

@@ -10,12 +10,7 @@ import { withTransaction } from '../../utils/transaction.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { TC_STATUSES } from '../../constants/tcStatuses.js';
 import { STUDENT_STATUSES } from '../../constants/statuses.js';
-import {
-  getActorId,
-  findTc,
-  checkMandatoryClearances,
-  ensureSuperAdminReadOnly,
-} from './tc.helpers.js';
+import { getActorId, findTc, checkMandatoryClearances } from './tc.helpers.js';
 import * as storage from '../../utils/storage.js';
 
 const ENTITY = 'tc';
@@ -25,8 +20,6 @@ const ENTITY = 'tc';
 // --------------------------------------------------
 
 export async function submit(req, id) {
-  ensureSuperAdminReadOnly(req);
-
   return withTransaction(async (session) => {
     const tc = await findTc(req, id, session);
 
@@ -90,8 +83,6 @@ export async function submit(req, id) {
 // --------------------------------------------------
 
 export async function reject(req, id) {
-  ensureSuperAdminReadOnly(req);
-
   const rejectionReason = req.body?.rejectionReason?.trim();
 
   if (!rejectionReason) {
@@ -171,8 +162,6 @@ export async function listSeries(req) {
 // --------------------------------------------------
 
 export async function createSeries(req, data) {
-  ensureSuperAdminReadOnly(req);
-
   if (data.kind === 'ref') {
     const course = await Course.findOne({
       ...scoped(req),
@@ -220,8 +209,6 @@ export async function createSeries(req, data) {
 // --------------------------------------------------
 
 export async function updateSeries(req, id, data) {
-  ensureSuperAdminReadOnly(req);
-
   if (!Number.isInteger(data.nextNumber) || data.nextNumber < 1) {
     throw ApiError.badRequest('Next number must be a positive integer');
   }
@@ -237,7 +224,9 @@ export async function updateSeries(req, id, data) {
     }
 
     const before = series.toObject();
-
+    if (data.nextNumber < series.nextNumber) {
+      throw ApiError.conflict('Next number cannot be lower than the current next number');
+    }
     series.nextNumber = data.nextNumber;
     series.updatedBy = getActorId(req);
 
@@ -254,8 +243,6 @@ export async function updateSeries(req, id, data) {
 // --------------------------------------------------
 
 export async function cancel(req, id, cancellationReason) {
-  ensureSuperAdminReadOnly(req);
-
   return withTransaction(async (session) => {
     const tc = await findTc(req, id, session);
 
@@ -344,8 +331,6 @@ export async function cancel(req, id, cancellationReason) {
 // --------------------------------------------------
 
 export async function issue(req, id) {
-  ensureSuperAdminReadOnly(req);
-
   const handoverPhoto = req.files?.handoverPhoto?.[0];
   const receiverSignature = req.files?.receiverSignature?.[0];
 

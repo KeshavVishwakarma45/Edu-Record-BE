@@ -7,13 +7,7 @@ import { audit } from '../../utils/audit.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { TC_STATUSES } from '../../constants/tcStatuses.js';
 import { TC } from './tc.model.js';
-import {
-  findTc,
-  buildPdfData,
-  replaceTemplateValues,
-  getActorId,
-  ensureSuperAdminReadOnly,
-} from './tc.helpers.js';
+import { findTc, buildPdfData, replaceTemplateValues, getActorId } from './tc.helpers.js';
 import { File } from '../files/file.model.js';
 import { getStream } from '../../utils/storage.js';
 import { scoped } from '../../utils/scoped.js';
@@ -109,7 +103,6 @@ async function getPdfBrowser() {
 }
 
 export async function generatePdf(req, id) {
-  ensureSuperAdminReadOnly(req);
   const tc = await findTc(req, id);
 
   if (![TC_STATUSES.APPROVED, TC_STATUSES.ISSUED].includes(tc.status)) {

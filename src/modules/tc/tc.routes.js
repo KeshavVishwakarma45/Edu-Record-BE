@@ -18,6 +18,7 @@ import {
   issueTcSchema,
   submitTcSchema,
   createTcSeriesSchema,
+  updateTcSeriesSchema,
   cancelTcSchema,
 } from './tc.validation.js';
 
@@ -34,7 +35,24 @@ router.post(
   validate({ body: createTcSeriesSchema }),
   controller.createSeries,
 );
+// List TC number series.
+router.get(
+  '/series',
+  auth,
+  tenantScope,
+  requirePermission(PERMISSIONS.TC_READ),
+  controller.listSeries,
+);
 
+// Update the next unused TC number.
+router.patch(
+  '/series/:id',
+  auth,
+  tenantScope,
+  requirePermission(PERMISSIONS.SETUP_MANAGE),
+  validate({ params: tcIdParams, body: updateTcSeriesSchema }),
+  controller.updateSeries,
+);
 // Draft creation.
 router.post(
   '/',

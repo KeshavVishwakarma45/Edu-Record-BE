@@ -3,7 +3,7 @@ import { Student } from '../students/student.model.js';
 import { Course } from '../courses/course.model.js';
 import { Affiliation } from '../institutes/affiliation.model.js';
 import { File } from '../files/file.model.js';
-import { DOCUMENT_STATUSES } from '../../constants/statuses.js';
+import { DOCUMENT_STATUSES, STUDENT_STATUSES } from '../../constants/statuses.js';
 import { scoped } from '../../utils/scoped.js';
 import { findScopedOr404 } from '../../utils/findScoped.js';
 import { ApiError } from '../../utils/ApiError.js';
@@ -356,6 +356,32 @@ export async function getById(req, id) {
   ]);
 }
 
+// List universities affiliated with the current institute
+export async function listUniversities(req) {
+  const affiliations = await Affiliation.find(scoped(req))
+    .populate({ path: 'universityId', select: 'name shortCode' })
+    .lean();
+
+  const seen = new Set();
+  const rows = [];
+
+  for (const affiliation of affiliations) {
+    const university = affiliation.universityId;
+    if (!university?._id) continue;
+    const id = String(university._id);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    rows.push({
+      value: id,
+      label: university.name,
+      shortCode: university.shortCode,
+    });
+  }
+
+  rows.sort((a, b) => a.label.localeCompare(b.label));
+  return rows;
+}
+
 // POST create a new inward batch
 
 export async function create(req, data) {
@@ -371,23 +397,54 @@ export async function create(req, data) {
     ]);
   }
 
-  // 2. INW-3: Validate University is affiliated with this institute
-  const affiliation = await Affiliation.findOne({
-    ...scoped(req),
-    universityId: data.universityId,
-  }).lean();
+  // 2. INW-3 / B9: Derive university from course affiliation when available,
+  // or validate the selected university against this institute's affiliations.
+  const requestedUniversityId = data.universityId || null;
+  const courseAffiliation = course.affiliationId
+    ? await Affiliation.findOne({
+        ...scoped(req),
+        _id: course.affiliationId,
+      }).lean()
+    : null;
 
-  if (!affiliation) {
-    throw ApiError.badRequest('Please correct the highlighted fields', [
-      { field: 'universityId', message: 'Choose a university affiliated with this institute' },
-    ]);
-  }
+  let resolvedUniversityId = courseAffiliation?.universityId ?? null;
 
-  // Verify course belongs to this university affiliation
-  if (String(course.affiliationId) !== String(affiliation._id)) {
-    throw ApiError.badRequest('Please correct the highlighted fields', [
-      { field: 'universityId', message: 'Course does not belong to this university' },
-    ]);
+  if (resolvedUniversityId) {
+    if (requestedUniversityId && String(requestedUniversityId) !== String(resolvedUniversityId)) {
+      const requestedAffiliation = await Affiliation.findOne({
+        ...scoped(req),
+        universityId: requestedUniversityId,
+      }).lean();
+
+      if (!requestedAffiliation) {
+        throw ApiError.badRequest('Please correct the highlighted fields', [
+          { field: 'universityId', message: 'Choose a university affiliated with this institute' },
+        ]);
+      }
+
+      throw ApiError.badRequest('Please correct the highlighted fields', [
+        { field: 'universityId', message: 'Course does not belong to this university' },
+      ]);
+    }
+  } else {
+    if (!requestedUniversityId) {
+      throw ApiError.badRequest('Please correct the highlighted fields', [
+        { field: 'universityId', message: 'Choose a university affiliated with this institute' },
+      ]);
+    }
+
+    const affiliation = await Affiliation.findOne({
+      ...scoped(req),
+      universityId: requestedUniversityId,
+    }).lean();
+
+    if (!affiliation) {
+      throw ApiError.badRequest('Please correct the highlighted fields', [
+        { field: 'universityId', message: 'Choose a university affiliated with this institute' },
+      ]);
+    }
+
+    resolvedUniversityId = affiliation.universityId;
   }
 
   // 3. INW-3: If coveringLetterFileId is passed, verify it belongs to this institute
@@ -410,6 +467,7 @@ export async function create(req, data) {
       [
         {
           ...data,
+          universityId: resolvedUniversityId,
           receivedBy: req.user.id,
           createdBy: req.user.id,
           updatedBy: req.user.id,
@@ -419,16 +477,45 @@ export async function create(req, data) {
       { session },
     );
 
-    // b. INW-1: Find eligible students for this batch's course & university
-    const students = await Student.find({
+    // b. INW-1 / B12: Find active students for this batch's course & university,
+    // skipping students who already hold that document for the same term & session.
+    const matchingBatches = await InwardBatch.find({
       ...scoped(req),
+      _id: { $ne: batch._id },
       courseId: data.courseId,
-      universityId: data.universityId,
-      deletedAt: null,
+      universityId: resolvedUniversityId,
+      documentType: batch.documentType,
+      examTerm: batch.examTerm,
+      'examSession.month': batch.examSession.month,
+      'examSession.year': batch.examSession.year,
     })
       .select('_id')
       .session(session)
       .lean();
+
+    const heldStudentIds =
+      matchingBatches.length > 0
+        ? await InwardDocument.distinct('studentId', {
+            ...scoped(req),
+            batchId: { $in: matchingBatches.map((b) => b._id) },
+            documentType: batch.documentType,
+            status: { $in: [DOCUMENT_STATUSES.IN_CUSTODY, DOCUMENT_STATUSES.ISSUED] },
+          }).session(session)
+        : [];
+
+    const studentFilter = {
+      ...scoped(req),
+      courseId: data.courseId,
+      universityId: resolvedUniversityId,
+      status: STUDENT_STATUSES.STUDYING,
+      deletedAt: null,
+    };
+
+    if (heldStudentIds.length > 0) {
+      studentFilter._id = { $nin: heldStudentIds };
+    }
+
+    const students = await Student.find(studentFilter).select('_id').session(session).lean();
 
     // c. INW-1: Create an InwardDocument with status 'Expected' for each student
     if (students.length > 0) {

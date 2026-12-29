@@ -56,6 +56,11 @@ export const list = asyncHandler(async (req, res) => {
   sendList(res, rows, meta);
 });
 
+// List universities affiliated with the current institute
+export const listUniversities = asyncHandler(async (req, res) => {
+  sendSuccess(res, await inwardService.listUniversities(req));
+});
+
 // Get one inward batch by ID
 export const getById = asyncHandler(async (req, res) => {
   sendSuccess(res, await inwardService.getById(req, req.params.id));

@@ -305,6 +305,43 @@ describe('GET /api/v1/tcs/:id', () => {
 
     expect(res.status).toBe(400);
   });
+
+  test('returns student.university as null when student.universityId is null', async () => {
+    const nullUnivStudent = await createStudent('SSISM', 'TC-NULL-UNIV-001');
+    await Student.updateOne(
+      { tenantId: world.tenantId, _id: nullUnivStudent._id },
+      { $set: { universityId: null } },
+    );
+
+    await request(app)
+      .post('/api/v1/clearance/applications')
+      .set(tcClerkHeaders)
+      .send({ ...applicationBody, studentId: String(nullUnivStudent._id) })
+      .expect(201);
+
+    await ClearanceItem.updateMany(
+      { tenantId: world.tenantId, studentId: nullUnivStudent._id },
+      { status: CLEARANCE_STATUSES.CLEAR },
+    );
+
+    const createRes = await request(app)
+      .post('/api/v1/tcs')
+      .set(tcClerkHeaders)
+      .send({
+        studentId: String(nullUnivStudent._id),
+        reasonForLeaving: 'Course Completed',
+        conduct: 'Good',
+      })
+      .expect(201);
+
+    const res = await request(app)
+      .get(`/api/v1/tcs/${createRes.body.data._id}`)
+      .set(tcClerkHeaders);
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+    expect(res.body.data.student.university).toBeNull();
+  });
 });
 
 // -------------------------------------------------------------------
@@ -968,7 +1005,7 @@ describe('Stage 2 TC security policies (SEC-26, CLR-7 / SEC-27)', () => {
     expect(backwardsRes.status).toBe(409);
   });
 
-  test('Super Admin has read-only access to TC module and is blocked from all TC writes', async () => {
+  test('Super Admin has all TC permissions in a selected institute, cannot self-approve, and is blocked from X-Institute-Id: all writes', async () => {
     const existingTc = await TC.findOne({
       tenantId: world.tenantId,
       instituteId: world.institutes.ssism._id,
@@ -992,71 +1029,180 @@ describe('Stage 2 TC security policies (SEC-26, CLR-7 / SEC-27)', () => {
     const seriesListRes = await request(app).get('/api/v1/tcs/series').set(ssismSuperAdminHeaders);
     expect(seriesListRes.status).toBe(200);
 
-    // Blocked write / mutating routes (including /series and /pdf)
+    // Super Admin can manage TC series within a selected institute
+    const seriesRes = await request(app)
+      .post('/api/v1/tcs/series')
+      .set(ssismSuperAdminHeaders)
+      .send({ kind: 'serial', year: 2098, nextNumber: 5000 });
+    expect(seriesRes.status).toBe(201);
+
+    const updateSeriesRes = await request(app)
+      .patch(`/api/v1/tcs/series/${seriesRes.body.data._id}`)
+      .set(ssismSuperAdminHeaders)
+      .send({ nextNumber: 5001 });
+    expect(updateSeriesRes.status).toBe(200);
+    expect(updateSeriesRes.body.data.nextNumber).toBe(5001);
+
+    // Super Admin can draft, update, and submit a TC, but cannot self-approve it
+    const selfStudent = await createStudent('SSISM', 'TC-SA-SELF-001');
+    await request(app)
+      .post('/api/v1/clearance/applications')
+      .set(tcClerkHeaders)
+      .send({ ...applicationBody, studentId: String(selfStudent._id) })
+      .expect(201);
+    await ClearanceItem.updateMany(
+      { tenantId: world.tenantId, studentId: selfStudent._id },
+      { status: CLEARANCE_STATUSES.CLEAR },
+    );
+
     const createRes = await request(app)
       .post('/api/v1/tcs')
       .set(ssismSuperAdminHeaders)
-      .send({ studentId: String(ssismStudent._id) });
-    expect(createRes.status).toBe(403);
+      .send({
+        studentId: String(selfStudent._id),
+        reasonForLeaving: 'Course completed',
+        conduct: 'Good',
+      });
+    expect(createRes.status).toBe(201);
+
+    const selfTcId = createRes.body.data._id;
 
     const updateRes = await request(app)
-      .patch(`/api/v1/tcs/${existingTc._id}`)
+      .patch(`/api/v1/tcs/${selfTcId}`)
       .set(ssismSuperAdminHeaders)
       .send({ conduct: 'Good' });
-    expect(updateRes.status).toBe(403);
+    expect(updateRes.status).toBe(200);
 
     const submitRes = await request(app)
-      .post(`/api/v1/tcs/${existingTc._id}/submit`)
+      .post(`/api/v1/tcs/${selfTcId}/submit`)
       .set(ssismSuperAdminHeaders)
       .send({});
-    expect(submitRes.status).toBe(403);
+    expect(submitRes.status).toBe(200);
 
-    const approveRes = await request(app)
-      .post(`/api/v1/tcs/${existingTc._id}/approve`)
+    const selfApproveRes = await request(app)
+      .post(`/api/v1/tcs/${selfTcId}/approve`)
       .set(ssismSuperAdminHeaders)
       .send({});
-    expect(approveRes.status).toBe(403);
+    expect(selfApproveRes.status).toBe(403);
+
+    // B3: Super Admin can reject and approve TCs created/submitted by another user
+    const rejectStudent = await createStudent('SSISM', 'TC-SA-REJ-001');
+    await request(app)
+      .post('/api/v1/clearance/applications')
+      .set(tcClerkHeaders)
+      .send({ ...applicationBody, studentId: String(rejectStudent._id) })
+      .expect(201);
+    await ClearanceItem.updateMany(
+      { tenantId: world.tenantId, studentId: rejectStudent._id },
+      { status: CLEARANCE_STATUSES.CLEAR },
+    );
+    const rejDraft = await request(app)
+      .post('/api/v1/tcs')
+      .set(tcClerkHeaders)
+      .send({
+        studentId: String(rejectStudent._id),
+        reasonForLeaving: 'Course completed',
+        conduct: 'Good',
+      })
+      .expect(201);
+    await request(app)
+      .post(`/api/v1/tcs/${rejDraft.body.data._id}/submit`)
+      .set(tcClerkHeaders)
+      .send({})
+      .expect(200);
 
     const rejectRes = await request(app)
-      .post(`/api/v1/tcs/${existingTc._id}/reject`)
+      .post(`/api/v1/tcs/${rejDraft.body.data._id}/reject`)
       .set(ssismSuperAdminHeaders)
-      .send({ rejectionReason: 'Test reason' });
-    expect(rejectRes.status).toBe(403);
+      .send({ rejectionReason: 'Needs verification' });
+    expect(rejectRes.status).toBe(200);
+    expect(rejectRes.body.data.status).toBe('rejected');
+
+    const approveStudent = await createStudent('SSISM', 'TC-SA-APP-001');
+    await request(app)
+      .post('/api/v1/clearance/applications')
+      .set(tcClerkHeaders)
+      .send({ ...applicationBody, studentId: String(approveStudent._id) })
+      .expect(201);
+    await ClearanceItem.updateMany(
+      { tenantId: world.tenantId, studentId: approveStudent._id },
+      { status: CLEARANCE_STATUSES.CLEAR },
+    );
+    const appDraft = await request(app)
+      .post('/api/v1/tcs')
+      .set(tcClerkHeaders)
+      .send({
+        studentId: String(approveStudent._id),
+        reasonForLeaving: 'Course completed',
+        conduct: 'Good',
+      })
+      .expect(201);
+    await request(app)
+      .post(`/api/v1/tcs/${appDraft.body.data._id}/submit`)
+      .set(tcClerkHeaders)
+      .send({})
+      .expect(200);
+
+    const approveRes = await request(app)
+      .post(`/api/v1/tcs/${appDraft.body.data._id}/approve`)
+      .set(ssismSuperAdminHeaders)
+      .send({});
+    expect(approveRes.status).toBe(200);
+    expect(approveRes.body.data.status).toBe('approved');
+
+    const pdfRes = await request(app)
+      .get(`/api/v1/tcs/${appDraft.body.data._id}/pdf`)
+      .set(ssismSuperAdminHeaders);
+    expect(pdfRes.status).toBe(200);
 
     const issueRes = await request(app)
-      .post(`/api/v1/tcs/${existingTc._id}/issue`)
+      .post(`/api/v1/tcs/${appDraft.body.data._id}/issue`)
       .set(ssismSuperAdminHeaders)
       .field('receivedBy', 'Student')
       .attach('handoverPhoto', PNG, 'photo.png')
       .attach('receiverSignature', PNG, 'sig.png');
-    expect(issueRes.status).toBe(403);
+    expect(issueRes.status).toBe(200);
 
     const cancelRes = await request(app)
-      .post(`/api/v1/tcs/${existingTc._id}/cancel`)
+      .post(`/api/v1/tcs/${appDraft.body.data._id}/cancel`)
       .set(ssismSuperAdminHeaders)
       .send({ cancellationReason: 'Test cancel' });
-    expect(cancelRes.status).toBe(403);
+    expect(cancelRes.status).toBe(200);
 
-    const seriesRes = await request(app)
+    // X-Institute-Id: all allows GETs but blocks writes with 400 INSTITUTE_REQUIRED
+    const allInstitutesHeaders = { ...ssismSuperAdminHeaders, 'X-Institute-Id': 'all' };
+    const allListRes = await request(app).get('/api/v1/tcs').set(allInstitutesHeaders);
+    expect(allListRes.status).toBe(200);
+
+    const allCreateRes = await request(app)
+      .post('/api/v1/tcs')
+      .set(allInstitutesHeaders)
+      .send({ studentId: String(selfStudent._id) });
+    expect(allCreateRes.status).toBe(400);
+
+    const allApproveRes = await request(app)
+      .post(`/api/v1/tcs/${selfTcId}/approve`)
+      .set(allInstitutesHeaders)
+      .send({});
+    expect(allApproveRes.status).toBe(400);
+
+    const allRejectRes = await request(app)
+      .post(`/api/v1/tcs/${selfTcId}/reject`)
+      .set(allInstitutesHeaders)
+      .send({ rejectionReason: 'Test reason' });
+    expect(allRejectRes.status).toBe(400);
+
+    const allSeriesCreateRes = await request(app)
       .post('/api/v1/tcs/series')
-      .set(ssismSuperAdminHeaders)
-      .send({ kind: 'serial', nextNumber: 5000 });
-    expect(seriesRes.status).toBe(403);
+      .set(allInstitutesHeaders)
+      .send({ kind: 'serial', year: 2097, nextNumber: 1 });
+    expect(allSeriesCreateRes.status).toBe(400);
 
-    const existingSeries = await TcSeries.findOne({
-      tenantId: world.tenantId,
-      instituteId: world.institutes.ssism._id,
-    }).lean();
-    const updateSeriesRes = await request(app)
-      .patch(`/api/v1/tcs/series/${existingSeries._id}`)
-      .set(ssismSuperAdminHeaders)
-      .send({ nextNumber: existingSeries.nextNumber + 1 });
-    expect(updateSeriesRes.status).toBe(403);
-
-    const pdfRes = await request(app)
-      .get(`/api/v1/tcs/${existingTc._id}/pdf`)
-      .set(ssismSuperAdminHeaders);
-    expect(pdfRes.status).toBe(403);
+    const allSeriesUpdateRes = await request(app)
+      .patch(`/api/v1/tcs/series/${seriesRes.body.data._id}`)
+      .set(allInstitutesHeaders)
+      .send({ nextNumber: 5002 });
+    expect(allSeriesUpdateRes.status).toBe(400);
   });
 });
 

@@ -134,6 +134,15 @@ router.post(
   controller.markDocumentMissing,
 );
 
+// List universities affiliated with the current institute
+router.get(
+  '/universities',
+  auth,
+  tenantScope,
+  requirePermission(PERMISSIONS.INWARD_READ),
+  controller.listUniversities,
+);
+
 // Get one inward batch
 router.get(
   '/:id',

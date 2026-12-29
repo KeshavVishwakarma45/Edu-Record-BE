@@ -386,7 +386,7 @@ test('Department In-charge sees only assigned queue and can update own departmen
   }).lean();
 
   expect(persistedAmount.amountDue).toBe(325.75);
-
+  expect(persistedAmount.status).toBe('NOT_CLEAR');
   // Restore the original state before validation tests.
   const restoreLibraryItem = async () =>
     ClearanceItem.updateOne(
@@ -515,28 +515,22 @@ test('Accounts can view and update pending dues, while department in-charge cann
 
   expect(pendingDues.status).toBe(200);
 
-  // Accounts reviews outstanding amounts entered by every department.
-  expect(pendingDues.body.data).toHaveLength(2);
+  // D1: Accounts reviews outstanding amounts only for the Accounts Department.
+  expect(pendingDues.body.data).toHaveLength(1);
 
-  expect(pendingDues.body.data).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({
-        amountDue: 450,
-        departmentName: 'Accounts Department',
-      }),
-      expect.objectContaining({
-        amountDue: 450,
-        departmentName: 'Sports',
-      }),
-    ]),
-  );
+  expect(pendingDues.body.data).toEqual([
+    expect.objectContaining({
+      amountDue: 450,
+      departmentName: 'Accounts Department',
+    }),
+  ]);
 
   const pendingCount = await request(app)
     .get('/api/v1/clearance/accounts/pending-count')
     .set(accountsHeaders);
 
   expect(pendingCount.status).toBe(200);
-  expect(pendingCount.body.data.pendingCount).toBe(2);
+  expect(pendingCount.body.data.pendingCount).toBe(1);
 
   const forbiddenCount = await request(app)
     .get('/api/v1/clearance/accounts/pending-count')
@@ -557,7 +551,7 @@ test('Accounts can view and update pending dues, while department in-charge cann
 
   expect(forbiddenDuesUpdate.status).toBe(403);
 
-  // Accounts can verify the Sports amount entered by its department.
+  // D1: Accounts cannot view or update dues for other departments such as Sports.
   const sportsDuesUpdate = await request(app)
     .patch(`/api/v1/clearance/items/${sportsItem._id}/dues`)
     .set(accountsHeaders)
@@ -566,8 +560,7 @@ test('Accounts can view and update pending dues, while department in-charge cann
       remark: 'Sports dues settled',
     });
 
-  expect(sportsDuesUpdate.status).toBe(200);
-  expect(sportsDuesUpdate.body.data.accountsRemark).toBe('Sports dues settled');
+  expect(sportsDuesUpdate.status).toBe(404);
 
   const update = await request(app)
     .patch(`/api/v1/clearance/items/${accountsItem._id}/dues`)
@@ -580,6 +573,18 @@ test('Accounts can view and update pending dues, while department in-charge cann
   expect(update.status).toBe(200);
   expect(update.body.data.amountDue).toBe(0);
   expect(update.body.data.accountsRemark).toBe('Outstanding dues paid');
+
+  // Accounts can update dues with an empty remark.
+  const emptyRemarkUpdate = await request(app)
+    .patch(`/api/v1/clearance/items/${accountsItem._id}/dues`)
+    .set(accountsHeaders)
+    .send({
+      amountDue: 0,
+      remark: '',
+    });
+
+  expect(emptyRemarkUpdate.status).toBe(200);
+  expect(emptyRemarkUpdate.body.data.accountsRemark).toBe('');
 
   const afterUpdate = await request(app)
     .get('/api/v1/clearance/accounts/pending-dues')
@@ -694,6 +699,16 @@ test('Accounts can process only Accounts Department clearance', async () => {
     world.users.ssismPrincipal,
     world.roles.SSISM.Accounts,
   );
+
+  // Settle any pending dues from previous tests before marking Accounts Department CLEAR.
+  await request(app)
+    .patch(`/api/v1/clearance/items/${accountsItem._id}/dues`)
+    .set(accountsHeaders)
+    .send({
+      amountDue: 0,
+      remark: 'Dues settled before clearance',
+    })
+    .expect(200);
 
   // Accounts can mark its own department CLEAR.
   const clearResponse = await request(app)

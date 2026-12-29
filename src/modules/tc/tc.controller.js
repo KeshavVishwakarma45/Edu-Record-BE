@@ -94,3 +94,13 @@ export const createSeries = asyncHandler(async (req, res) => {
   const result = await workflowService.createSeries(req, req.body);
   sendSuccess(res, result, 201);
 });
+
+export const listSeries = asyncHandler(async (req, res) => {
+  const result = await workflowService.listSeries(req);
+  sendSuccess(res, result);
+});
+
+export const updateSeries = asyncHandler(async (req, res) => {
+  const result = await workflowService.updateSeries(req, req.params.id, req.body);
+  sendSuccess(res, result);
+});

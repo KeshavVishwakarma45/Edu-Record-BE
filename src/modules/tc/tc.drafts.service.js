@@ -17,7 +17,7 @@ import {
 } from '../../constants/clearanceStatuses.js';
 import { STUDENT_STATUSES } from '../../constants/statuses.js';
 import { validateMandatoryClearances } from '../clearance/clearance.service.js';
-import { getActorId, findTc, ensureSuperAdminReadOnly } from './tc.helpers.js';
+import { getActorId, findTc } from './tc.helpers.js';
 
 export async function checkEligibility(req, studentId) {
   const student = await Student.findOne({ ...scoped(req), _id: studentId });
@@ -92,10 +92,7 @@ export async function getTCData(req, studentId) {
   }).lean();
 
   const university = student.universityId
-    ? await University.findOne({
-        ...scoped(req),
-        _id: student.universityId,
-      })
+    ? await University.findById(student.universityId)
         .select('name shortCode enrollmentLabel')
         .lean()
     : null;
@@ -189,8 +186,6 @@ export async function getTCData(req, studentId) {
 // -------------------------------------------------------------------
 
 export async function createTC(req, body) {
-  ensureSuperAdminReadOnly(req);
-
   const { studentId, reasonForLeaving = '', conduct = '' } = body;
 
   const student = await Student.findOne({
@@ -440,8 +435,6 @@ export async function getTCById(req, id) {
 // -------------------------------------------------------------------
 
 export async function updateTC(req, id, changes) {
-  ensureSuperAdminReadOnly(req);
-
   return withTransaction(async (session) => {
     const tc = await findTc(req, id, session);
 

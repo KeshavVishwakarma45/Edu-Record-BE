@@ -3,9 +3,13 @@ import { createApp } from '../src/app.js';
 import { File } from '../src/modules/files/file.model.js';
 import { University } from '../src/modules/institutes/university.model.js';
 import { Affiliation } from '../src/modules/institutes/affiliation.model.js';
+import { Course } from '../src/modules/courses/course.model.js';
 import { Student } from '../src/modules/students/student.model.js';
+import { User } from '../src/modules/users/user.model.js';
 import { InwardDocument } from '../src/modules/inward/inward.model.js';
-import { DOCUMENT_STATUSES } from '../src/constants/statuses.js';
+import { OWNER_TYPES } from '../src/constants/ownerTypes.js';
+import { USER_STATUSES, STUDENT_STATUSES, DOCUMENT_STATUSES } from '../src/constants/statuses.js';
+import { COURSE_PATTERNS } from '../src/constants/coursePatterns.js';
 import { GENDERS } from '../src/constants/genders.js';
 import { CATEGORIES } from '../src/constants/categories.js';
 import { startDb, stopDb } from './helpers/db.js';
@@ -493,5 +497,333 @@ describe('Inward batch and document workflow', () => {
     const res = await request(app).get(`/api/v1/inward-batches/${createdBatchId}`).set(ssecHeaders);
 
     expect(res.status).toBe(404);
+  });
+});
+
+describe('Inward batch university derivation and institute-scoped list (B9)', () => {
+  let examClerkHeaders;
+  let ssecOnlyUniversity;
+
+  beforeAll(async () => {
+    const examClerk = await User.create({
+      tenantId: world.tenantId,
+      name: 'SSISM Exam Clerk',
+      email: 'examclerk@ssism.test',
+      passwordHash: world.users.ssismAdmin.passwordHash,
+      status: USER_STATUSES.ACTIVE,
+      access: [
+        {
+          ownerType: OWNER_TYPES.INSTITUTE,
+          ownerId: world.institutes.ssism._id,
+          roleId: world.roles.SSISM['Exam Clerk']._id,
+        },
+      ],
+    });
+
+    examClerkHeaders = await headersFor(app, examClerk, world.institutes.ssism);
+
+    ssecOnlyUniversity = await University.create({
+      name: 'SSEC Only University',
+      shortCode: 'SSECU',
+      enrollmentLabel: 'SSEC Enrollment No.',
+    });
+
+    await Affiliation.create({
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssec._id,
+      universityId: ssecOnlyUniversity._id,
+      fromYear: 2022,
+    });
+  });
+
+  test('Exam Clerk can list only current institute-affiliated universities', async () => {
+    const res = await request(app).get('/api/v1/inward-batches/universities').set(examClerkHeaders);
+
+    expect(res.status).toBe(200);
+    expect(res.body.success).toBe(true);
+
+    const ids = res.body.data.map((item) => item.value);
+    expect(ids).toContain(String(world.affiliations.SSISM.universityId));
+    expect(ids).not.toContain(String(ssecOnlyUniversity._id));
+  });
+
+  test('Exam Clerk can create batch without universityId when derived from course affiliation', async () => {
+    const student = await Student.create({
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+      universityId: world.affiliations.SSISM.universityId,
+      courseId: world.courses.SSISM._id,
+      scholarNo: 'INW-B9-001',
+      name: 'B9 Student',
+      fatherName: 'Father B9',
+      motherName: 'Mother B9',
+      dob: new Date('2004-01-01'),
+      gender: GENDERS.MALE,
+      category: CATEGORIES.GEN,
+      admissionDate: new Date('2023-07-01'),
+    });
+
+    const payload = validBatch({ referenceNumber: 'REF-B9-DERIVED' });
+    delete payload.universityId;
+
+    const res = await request(app)
+      .post('/api/v1/inward-batches')
+      .set(examClerkHeaders)
+      .send(payload);
+
+    expect(res.status).toBe(201);
+    expect(String(res.body.data.universityId._id)).toBe(
+      String(world.affiliations.SSISM.universityId),
+    );
+
+    const expectedDoc = await InwardDocument.findOne({
+      tenantId: world.tenantId,
+      batchId: res.body.data._id,
+      studentId: student._id,
+    }).lean();
+
+    expect(expectedDoc).not.toBeNull();
+    expect(expectedDoc.status).toBe(DOCUMENT_STATUSES.EXPECTED);
+  });
+
+  test('rejects batch creation when course has no resolved affiliation and universityId is missing or cross-institute', async () => {
+    const unlinkedCourse = await Course.create({
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+      affiliationId: world.institutes.ssism._id, // non-Affiliation id simulates missing affiliation
+      name: 'Unlinked Course',
+      shortCode: 'UNL',
+      pattern: COURSE_PATTERNS.YEAR,
+      duration: 3,
+    });
+
+    const missingUnivPayload = validBatch({
+      courseId: String(unlinkedCourse._id),
+      referenceNumber: 'REF-B9-UNLINKED-MISSING',
+    });
+    delete missingUnivPayload.universityId;
+
+    const missingRes = await request(app)
+      .post('/api/v1/inward-batches')
+      .set(examClerkHeaders)
+      .send(missingUnivPayload);
+
+    expect(missingRes.status).toBe(400);
+
+    const crossInstRes = await request(app)
+      .post('/api/v1/inward-batches')
+      .set(examClerkHeaders)
+      .send(
+        validBatch({
+          courseId: String(unlinkedCourse._id),
+          universityId: String(ssecOnlyUniversity._id),
+          referenceNumber: 'REF-B9-UNLINKED-CROSS',
+        }),
+      );
+
+    expect(crossInstRes.status).toBe(400);
+
+    const validRes = await request(app)
+      .post('/api/v1/inward-batches')
+      .set(examClerkHeaders)
+      .send(
+        validBatch({
+          courseId: String(unlinkedCourse._id),
+          universityId: String(world.affiliations.SSISM.universityId),
+          referenceNumber: 'REF-B9-UNLINKED-OK',
+        }),
+      );
+
+    expect(validRes.status).toBe(201);
+    expect(String(validRes.body.data.universityId._id)).toBe(
+      String(world.affiliations.SSISM.universityId),
+    );
+  });
+});
+
+describe('Inward expected list filtering (B12)', () => {
+  test('includes only active (Studying) students and skips students who already hold the document for the term and session', async () => {
+    const b12Course = await Course.create({
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+      affiliationId: world.affiliations.SSISM._id,
+      name: 'B12 Test Course',
+      shortCode: 'B12C',
+      pattern: COURSE_PATTERNS.SEMESTER,
+      duration: 6,
+    });
+
+    const baseStudent = {
+      tenantId: world.tenantId,
+      instituteId: world.institutes.ssism._id,
+      universityId: world.affiliations.SSISM.universityId,
+      courseId: b12Course._id,
+      fatherName: 'Father',
+      motherName: 'Mother',
+      dob: new Date('2004-03-03'),
+      gender: GENDERS.MALE,
+      category: CATEGORIES.GEN,
+      admissionDate: new Date('2023-07-01'),
+    };
+
+    const heldInCustodyStudent = await Student.create({
+      ...baseStudent,
+      scholarNo: 'B12-STU-001',
+      name: 'Held In Custody',
+      status: STUDENT_STATUSES.STUDYING,
+    });
+
+    const heldIssuedStudent = await Student.create({
+      ...baseStudent,
+      scholarNo: 'B12-STU-002',
+      name: 'Held Issued',
+      status: STUDENT_STATUSES.STUDYING,
+    });
+
+    const missingStudent = await Student.create({
+      ...baseStudent,
+      scholarNo: 'B12-STU-003',
+      name: 'Missing Doc Student',
+      status: STUDENT_STATUSES.STUDYING,
+    });
+
+    await Student.create({
+      ...baseStudent,
+      scholarNo: 'B12-STU-004',
+      name: 'Left Student',
+      status: STUDENT_STATUSES.LEFT,
+    });
+
+    await Student.create({
+      ...baseStudent,
+      scholarNo: 'B12-STU-005',
+      name: 'TC Issued Student',
+      status: STUDENT_STATUSES.TC_ISSUED,
+    });
+
+    await Student.create({
+      ...baseStudent,
+      scholarNo: 'B12-STU-006',
+      name: 'Deleted Student',
+      status: STUDENT_STATUSES.STUDYING,
+      deletedAt: new Date(),
+    });
+
+    // Batch 1: Marksheet, Semester 1, 11/2026
+    const batch1Res = await request(app)
+      .post('/api/v1/inward-batches')
+      .set(ssismHeaders)
+      .send(
+        validBatch({
+          courseId: String(b12Course._id),
+          examTerm: 'Semester 1',
+          examSession: { month: 11, year: 2026 },
+          documentType: 'Marksheet',
+          referenceNumber: 'REF-B12-1',
+        }),
+      );
+
+    expect(batch1Res.status).toBe(201);
+
+    const batch1Docs = await InwardDocument.find({
+      tenantId: world.tenantId,
+      batchId: batch1Res.body.data._id,
+    }).lean();
+
+    // Only the 3 active, non-deleted Studying students should be included.
+    expect(batch1Docs.map((d) => String(d.studentId)).sort()).toEqual(
+      [heldInCustodyStudent._id, heldIssuedStudent._id, missingStudent._id].map(String).sort(),
+    );
+
+    // Mark first as In custody, second as Issued, third as Not received.
+    await InwardDocument.updateOne(
+      {
+        tenantId: world.tenantId,
+        batchId: batch1Res.body.data._id,
+        studentId: heldInCustodyStudent._id,
+      },
+      { $set: { status: DOCUMENT_STATUSES.IN_CUSTODY } },
+    );
+    await InwardDocument.updateOne(
+      {
+        tenantId: world.tenantId,
+        batchId: batch1Res.body.data._id,
+        studentId: heldIssuedStudent._id,
+      },
+      { $set: { status: DOCUMENT_STATUSES.ISSUED } },
+    );
+    await InwardDocument.updateOne(
+      {
+        tenantId: world.tenantId,
+        batchId: batch1Res.body.data._id,
+        studentId: missingStudent._id,
+      },
+      { $set: { status: DOCUMENT_STATUSES.NOT_RECEIVED } },
+    );
+
+    // Batch 2: Same documentType, examTerm, and examSession -> skips students who already hold it.
+    const batch2Res = await request(app)
+      .post('/api/v1/inward-batches')
+      .set(ssismHeaders)
+      .send(
+        validBatch({
+          courseId: String(b12Course._id),
+          examTerm: 'Semester 1',
+          examSession: { month: 11, year: 2026 },
+          documentType: 'Marksheet',
+          referenceNumber: 'REF-B12-2',
+        }),
+      );
+
+    expect(batch2Res.status).toBe(201);
+
+    const batch2Docs = await InwardDocument.find({
+      tenantId: world.tenantId,
+      batchId: batch2Res.body.data._id,
+    }).lean();
+
+    expect(batch2Docs).toHaveLength(1);
+    expect(String(batch2Docs[0].studentId)).toBe(String(missingStudent._id));
+
+    // Different documentType, term, or session still includes all 3 Studying students.
+    const diffTermRes = await request(app)
+      .post('/api/v1/inward-batches')
+      .set(ssismHeaders)
+      .send(
+        validBatch({
+          courseId: String(b12Course._id),
+          examTerm: 'Semester 2',
+          examSession: { month: 11, year: 2026 },
+          documentType: 'Marksheet',
+          referenceNumber: 'REF-B12-3',
+        }),
+      );
+
+    expect(diffTermRes.status).toBe(201);
+    const diffTermDocs = await InwardDocument.find({
+      tenantId: world.tenantId,
+      batchId: diffTermRes.body.data._id,
+    }).lean();
+    expect(diffTermDocs).toHaveLength(3);
+
+    const diffSessionRes = await request(app)
+      .post('/api/v1/inward-batches')
+      .set(ssismHeaders)
+      .send(
+        validBatch({
+          courseId: String(b12Course._id),
+          examTerm: 'Semester 1',
+          examSession: { month: 5, year: 2027 },
+          documentType: 'Marksheet',
+          referenceNumber: 'REF-B12-4',
+        }),
+      );
+
+    expect(diffSessionRes.status).toBe(201);
+    const diffSessionDocs = await InwardDocument.find({
+      tenantId: world.tenantId,
+      batchId: diffSessionRes.body.data._id,
+    }).lean();
+    expect(diffSessionDocs).toHaveLength(3);
   });
 });
