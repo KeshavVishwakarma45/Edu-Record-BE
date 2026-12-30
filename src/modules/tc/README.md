@@ -7,7 +7,6 @@ services. Keep each business area isolated:
 - `tc.workflow.service.js`: submit, reject, series setup, cancellation and history.
 - `tc.approval.service.js`: Principal approval and atomic number allocation.
 - `tc.issue.service.js`: final hand-over and Student Master update.
-- `tc.pdf.service.js`: safe, rate-limited PDF generation.
 - `tc.helpers.js`: scoped lookups, clearance checks and HTML-safe template rendering.
 
 ## Number series setup

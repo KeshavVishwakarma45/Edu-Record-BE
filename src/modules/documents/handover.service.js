@@ -1,12 +1,15 @@
 import { Student } from '../students/student.model.js';
 import { InwardDocument } from '../inward/inward.model.js';
 import { Document } from './document.model.js';
+import { ClearanceApplication } from '../clearance/clearanceApplication.model.js';
+import { TC } from '../tc/tc.model.js';
 
 import { ApiError } from '../../utils/ApiError.js';
 import { scoped } from '../../utils/scoped.js';
 import { findScopedOr404 } from '../../utils/findScoped.js';
 
-import { DOCUMENT_STATUSES } from '../../constants/statuses.js';
+import { DOCUMENT_STATUSES, STUDENT_STATUSES } from '../../constants/statuses.js';
+import { HANDOVER_STATUSES } from '../../constants/handover.js';
 import { save } from '../../utils/storage.js';
 import { File } from '../files/file.model.js';
 import { Handover } from './handover.model.js';
@@ -64,7 +67,28 @@ export async function listStudentDocuments(req, studentId) {
     .sort({ documentType: 1, _id: 1 })
     .lean();
 
+  const existingHandover = await Handover.findOne({
+    ...filter,
+    studentId: student._id,
+    status: HANDOVER_STATUSES.COMPLETED,
+    $or: [{ isTcHandover: true }, { tcId: { $ne: null } }],
+  })
+    .select('_id receiverName receiverType relationship handoverAt')
+    .lean();
+
+  const alreadyHandedOver = Boolean(existingHandover || student.handoverCompleted);
+
   return {
+    alreadyHandedOver,
+    existingHandover: existingHandover
+      ? {
+          handoverId: String(existingHandover._id),
+          receiverName: existingHandover.receiverName,
+          receiverType: existingHandover.receiverType,
+          relationship: existingHandover.relationship ?? null,
+          handoverAt: existingHandover.handoverAt,
+        }
+      : null,
     documents: documents.map((document) => {
       const issueDate = document.custodyDate ?? document.batchId?.receivedDate ?? null;
       return {
@@ -74,7 +98,8 @@ export async function listStudentDocuments(req, studentId) {
         documentNumber: document.documentSerialNo || null,
         issueDate: issueDate ? new Date(issueDate).toISOString().slice(0, 10) : null,
         status: document.status,
-        isEligibleForHandover: document.status === DOCUMENT_STATUSES.IN_CUSTODY,
+        isEligibleForHandover:
+          !alreadyHandedOver && document.status === DOCUMENT_STATUSES.IN_CUSTODY,
       };
     }),
   };
@@ -119,168 +144,282 @@ export async function submitHandover(req, data) {
   // Audited scoped lookup so cross-institute studentId probes log ACCESS_DENIED_RECORD.
   const student = await findScopedOr404(req, Student, data.studentId, 'student');
 
-  return withTransaction(async (session) => {
-    // 1. Verify proof files belong to this institute, student, and purpose
-    const photo = await File.findOne({
-      ...filter,
-      _id: data.receiverPhotoId,
-      purpose: FILE_PURPOSES.PHOTO,
-      studentId: student._id,
-      mimeType: {
-        $in: ['image/jpeg', 'image/png'],
-      },
-    })
-      .select('_id usedByHandoverId')
-      .session(session)
-      .lean();
+  const isTcHandover = Boolean(data.isTcHandover || data.tcId);
 
-    if (!photo) {
-      throw ApiError.badRequest(
-        'Receiver photo is invalid or does not belong to this student and institute',
-      );
-    }
+  try {
+    return await withTransaction(async (session) => {
+      const handoverAt = new Date();
 
-    const receipt = await File.findOne({
-      ...filter,
-      _id: data.signedReceiptId,
-      purpose: FILE_PURPOSES.SIGNATURE,
-      studentId: student._id,
-      mimeType: {
-        $in: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'],
-      },
-    })
-      .select('_id usedByHandoverId')
-      .session(session)
-      .lean();
-
-    if (!receipt) {
-      throw ApiError.badRequest(
-        'Signed receipt is invalid or does not belong to this student and institute',
-      );
-    }
-
-    if (photo.usedByHandoverId || receipt.usedByHandoverId) {
-      throw ApiError.conflict(
-        'Receiver photo or signed receipt has already been used in another handover',
-      );
-    }
-
-    // 3. Verify all selected inward documents are in custody
-    const documents = await InwardDocument.find({
-      ...filter,
-      studentId: student._id,
-      _id: { $in: data.documentIds },
-      status: DOCUMENT_STATUSES.IN_CUSTODY,
-    })
-      .select('_id')
-      .session(session)
-      .lean();
-
-    if (documents.length !== data.documentIds.length) {
-      throw ApiError.conflict(
-        'One or more selected documents are not in custody, do not belong to this student, or have already been issued',
-      );
-    }
-
-    // 4. Generate handover timestamp on backend
-    const handoverAt = new Date();
-
-    // 5. Create handover record
-    const [handover] = await Handover.create(
-      [
-        {
-          ...data,
+      // 0. Prevent duplicate TC document handover for the same student (concurrent-safe)
+      if (isTcHandover) {
+        const existingTcHandover = await Handover.findOne({
           ...filter,
-          issuedBy: req.user.id,
-          handoverAt,
-          createdBy: req.user.id,
-          updatedBy: req.user.id,
-        },
-      ],
-      { session, ordered: true },
-    );
+          studentId: student._id,
+          status: HANDOVER_STATUSES.COMPLETED,
+          $or: [{ isTcHandover: true }, { tcId: { $ne: null } }],
+        })
+          .select('_id')
+          .session(session)
+          .lean();
 
-    // 6. Atomically claim both proof files sequentially on the transaction session.
-    const claimedPhoto = await File.findOneAndUpdate(
-      {
+        if (existingTcHandover || student.handoverCompleted) {
+          throw ApiError.conflict('TC documents have already been handed over for this student');
+        }
+
+        const claimedStudent = await Student.findOneAndUpdate(
+          {
+            ...filter,
+            _id: student._id,
+            handoverCompleted: { $ne: true },
+          },
+          {
+            $set: {
+              handoverCompleted: true,
+              handoverCompletedAt: handoverAt,
+              updatedBy: req.user.id,
+            },
+          },
+          { session, returnDocument: 'after' },
+        );
+
+        if (!claimedStudent) {
+          throw ApiError.conflict('TC documents have already been handed over for this student');
+        }
+
+        // Update final student status based on the TC application's courseCompletionStatus:
+        // Course Completed -> Passed out, Course Incompleted -> Left
+        let courseCompletionStatus = null;
+        if (data.tcId) {
+          const linkedTc = await TC.findOne({ ...filter, _id: data.tcId })
+            .select('clearanceApplicationId snapshot')
+            .session(session)
+            .lean();
+          courseCompletionStatus = linkedTc?.snapshot?.tc?.courseCompletionStatus ?? null;
+          if (!courseCompletionStatus && linkedTc?.clearanceApplicationId) {
+            const linkedApp = await ClearanceApplication.findOne({
+              ...filter,
+              _id: linkedTc.clearanceApplicationId,
+            })
+              .select('courseCompletionStatus')
+              .session(session)
+              .lean();
+            courseCompletionStatus = linkedApp?.courseCompletionStatus ?? null;
+          }
+        }
+        if (!courseCompletionStatus) {
+          const latestApp = await ClearanceApplication.findOne({
+            ...filter,
+            studentId: student._id,
+          })
+            .sort({ createdAt: -1 })
+            .select('courseCompletionStatus')
+            .session(session)
+            .lean();
+          courseCompletionStatus = latestApp?.courseCompletionStatus ?? null;
+        }
+
+        const nextStudentStatus =
+          courseCompletionStatus === 'COURSE_COMPLETED'
+            ? STUDENT_STATUSES.PASSED_OUT
+            : courseCompletionStatus === 'COURSE_INCOMPLETED'
+              ? STUDENT_STATUSES.LEFT
+              : null;
+
+        if (nextStudentStatus && claimedStudent.status !== nextStudentStatus) {
+          const studentBefore = claimedStudent.toObject();
+          const updatedStudent = await Student.findOneAndUpdate(
+            { ...filter, _id: student._id },
+            { $set: { status: nextStudentStatus, updatedBy: req.user.id } },
+            { session, returnDocument: 'after' },
+          );
+          if (updatedStudent) {
+            await audit(
+              req,
+              AUDIT_ACTIONS.UPDATE,
+              'student',
+              student._id,
+              studentBefore,
+              updatedStudent.toObject(),
+              session,
+            );
+          }
+        }
+      }
+
+      // 1. Verify proof files belong to this institute, student, and purpose
+      const photo = await File.findOne({
         ...filter,
         _id: data.receiverPhotoId,
         purpose: FILE_PURPOSES.PHOTO,
         studentId: student._id,
-        usedByHandoverId: null,
-      },
-      { $set: { usedByHandoverId: handover._id } },
-      { session, returnDocument: 'after' },
-    );
+        mimeType: {
+          $in: ['image/jpeg', 'image/png'],
+        },
+      })
+        .select('_id usedByHandoverId')
+        .session(session)
+        .lean();
 
-    if (!claimedPhoto) {
-      throw ApiError.conflict(
-        'Receiver photo or signed receipt has already been used in another handover',
-      );
-    }
+      if (!photo) {
+        throw ApiError.badRequest(
+          'Receiver photo is invalid or does not belong to this student and institute',
+        );
+      }
 
-    const claimedReceipt = await File.findOneAndUpdate(
-      {
+      const receipt = await File.findOne({
         ...filter,
         _id: data.signedReceiptId,
         purpose: FILE_PURPOSES.SIGNATURE,
         studentId: student._id,
-        usedByHandoverId: null,
-      },
-      { $set: { usedByHandoverId: handover._id } },
-      { session, returnDocument: 'after' },
-    );
+        mimeType: {
+          $in: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'],
+        },
+      })
+        .select('_id usedByHandoverId')
+        .session(session)
+        .lean();
 
-    if (!claimedReceipt) {
-      throw ApiError.conflict(
-        'Receiver photo or signed receipt has already been used in another handover',
-      );
-    }
+      if (!receipt) {
+        throw ApiError.badRequest(
+          'Signed receipt is invalid or does not belong to this student and institute',
+        );
+      }
 
-    // 8. Automatically change document status to Issued
-    const updateResult = await InwardDocument.updateMany(
-      {
+      if (photo.usedByHandoverId || receipt.usedByHandoverId) {
+        throw ApiError.conflict(
+          'Receiver photo or signed receipt has already been used in another handover',
+        );
+      }
+
+      // 3. Verify all selected inward documents are in custody
+      const documents = await InwardDocument.find({
         ...filter,
         studentId: student._id,
         _id: { $in: data.documentIds },
         status: DOCUMENT_STATUSES.IN_CUSTODY,
-      },
-      {
-        $set: {
-          status: DOCUMENT_STATUSES.ISSUED,
-          issuedAt: handoverAt,
-          issuedBy: req.user.id,
-          updatedBy: req.user.id,
+      })
+        .select('_id')
+        .session(session)
+        .lean();
+
+      if (documents.length !== data.documentIds.length) {
+        throw ApiError.conflict(
+          'One or more selected documents are not in custody, do not belong to this student, or have already been issued',
+        );
+      }
+
+      // 4. Create handover record with student & collector snapshot
+      const [handover] = await Handover.create(
+        [
+          {
+            ...data,
+            isTcHandover,
+            ...filter,
+            studentSnapshot: {
+              name: student.name,
+              scholarNo: student.scholarNo ?? null,
+              enrollmentNo: student.enrollmentNo ?? null,
+              mobile: student.mobile ?? null,
+            },
+            issuedBy: req.user.id,
+            handoverAt,
+            createdBy: req.user.id,
+            updatedBy: req.user.id,
+          },
+        ],
+        { session, ordered: true },
+      );
+
+      // 6. Atomically claim both proof files sequentially on the transaction session.
+      const claimedPhoto = await File.findOneAndUpdate(
+        {
+          ...filter,
+          _id: data.receiverPhotoId,
+          purpose: FILE_PURPOSES.PHOTO,
+          studentId: student._id,
+          usedByHandoverId: null,
         },
-      },
-      { session },
-    );
+        { $set: { usedByHandoverId: handover._id } },
+        { session, returnDocument: 'after' },
+      );
 
-    // Prevent partial or concurrent duplicate issuance
-    if (updateResult.modifiedCount !== data.documentIds.length) {
-      throw ApiError.conflict('Some documents are no longer available for handover');
+      if (!claimedPhoto) {
+        throw ApiError.conflict(
+          'Receiver photo or signed receipt has already been used in another handover',
+        );
+      }
+
+      const claimedReceipt = await File.findOneAndUpdate(
+        {
+          ...filter,
+          _id: data.signedReceiptId,
+          purpose: FILE_PURPOSES.SIGNATURE,
+          studentId: student._id,
+          usedByHandoverId: null,
+        },
+        { $set: { usedByHandoverId: handover._id } },
+        { session, returnDocument: 'after' },
+      );
+
+      if (!claimedReceipt) {
+        throw ApiError.conflict(
+          'Receiver photo or signed receipt has already been used in another handover',
+        );
+      }
+
+      // 8. Automatically change document status to Issued
+      const updateResult = await InwardDocument.updateMany(
+        {
+          ...filter,
+          studentId: student._id,
+          _id: { $in: data.documentIds },
+          status: DOCUMENT_STATUSES.IN_CUSTODY,
+        },
+        {
+          $set: {
+            status: DOCUMENT_STATUSES.ISSUED,
+            issuedAt: handoverAt,
+            issuedBy: req.user.id,
+            updatedBy: req.user.id,
+          },
+        },
+        { session },
+      );
+
+      // Prevent partial or concurrent duplicate issuance
+      if (updateResult.modifiedCount !== data.documentIds.length) {
+        throw ApiError.conflict('Some documents are no longer available for handover');
+      }
+
+      // 8. Create audit entry in the same transaction
+      await audit(req, AUDIT_ACTIONS.HANDOVER, 'handover', handover._id, null, handover, session);
+
+      // 9. Prepare frontend response
+      const timestamp = handoverAt.toISOString();
+      const { handoverDate, handoverTime } = formatIstDateTime(handoverAt);
+
+      return {
+        handoverId: String(handover._id),
+        studentId: String(student._id),
+        documentIds: data.documentIds.map(String),
+        receiverName: handover.receiverName,
+        receiverType: handover.receiverType,
+        relationship: handover.relationship ?? null,
+        collectionDate: handover.collectionDate ?? null,
+        collectorAddress: handover.collectorAddress ?? null,
+        handoverAt: timestamp,
+        handoverDate,
+        handoverTime,
+        status: handover.status,
+        message: 'Handover completed successfully',
+      };
+    });
+  } catch (error) {
+    if (error?.code === 11000 && isTcHandover) {
+      throw ApiError.conflict('TC documents have already been handed over for this student');
     }
-
-    // 8. Create audit entry in the same transaction
-    await audit(req, AUDIT_ACTIONS.HANDOVER, 'handover', handover._id, null, handover, session);
-
-    // 9. Prepare frontend response
-    const timestamp = handoverAt.toISOString();
-    const { handoverDate, handoverTime } = formatIstDateTime(handoverAt);
-
-    return {
-      handoverId: String(handover._id),
-      studentId: String(student._id),
-      documentIds: data.documentIds.map(String),
-      receiverName: handover.receiverName,
-      receiverType: handover.receiverType,
-      handoverAt: timestamp,
-      handoverDate,
-      handoverTime,
-      status: handover.status,
-      message: 'Handover completed successfully',
-    };
-  });
+    throw error;
+  }
 }
 
 export async function listHandoverHistory(req) {
@@ -341,7 +480,7 @@ export async function listHandoverHistory(req) {
   const [handovers, total] = await Promise.all([
     Handover.find(filter)
       .select(
-        '_id studentId documentIds receiverName receiverType receiverMobile issuedBy handoverAt createdAt status',
+        '_id studentId documentIds receiverName receiverType receiverMobile relationship collectionDate collectorAddress studentSnapshot issuedBy handoverAt createdAt status',
       )
       .sort({ handoverAt: -1, _id: -1 })
       .skip(skip)
@@ -450,6 +589,10 @@ export async function listHandoverHistory(req) {
       receiverName: handover.receiverName,
       receiverType: handover.receiverType,
       receiverMobile: handover.receiverMobile,
+      relationship: handover.relationship ?? null,
+      collectionDate: handover.collectionDate ?? null,
+      collectorAddress: handover.collectorAddress ?? null,
+      scholarNo: handover.studentSnapshot?.scholarNo ?? null,
 
       issuingStaffId: String(handover.issuedBy),
       issuingStaffName: issuer?.name ?? null,

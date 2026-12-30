@@ -185,6 +185,17 @@ const studentSchema = new mongoose.Schema(
       default: null,
     },
 
+    // One-time TC document handover lock
+    handoverCompleted: {
+      type: Boolean,
+      default: false,
+    },
+
+    handoverCompletedAt: {
+      type: Date,
+      default: null,
+    },
+
     // Legacy student record
     isLegacy: {
       type: Boolean,

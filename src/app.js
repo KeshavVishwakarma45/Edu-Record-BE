@@ -3,10 +3,14 @@ import helmet from 'helmet';
 import cors from 'cors';
 import cookieParser from 'cookie-parser';
 import morgan from 'morgan';
+import swaggerUi from 'swagger-ui-express';
 
 import { env } from './config/env.js';
+import { swaggerSpec } from './config/swagger.js';
+import { SWAGGER_RESPONSE_TIME_SCRIPT } from './config/swaggerTimingScript.js';
 import './config/models.js';
 
+import { responseTime } from './middleware/responseTime.js';
 import { notFound, errorHandler } from './middleware/error.js';
 import { sendSuccess } from './utils/response.js';
 
@@ -34,10 +38,26 @@ export function createApp() {
   }
 
   // Security and request middleware
+  const allowedOrigins = env.CLIENT_URL.split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter(Boolean);
   app.use(helmet());
-  app.use(cors({ origin: env.CLIENT_URL, credentials: true }));
+  app.use(
+    cors({
+      origin(origin, callback) {
+        if (!origin || allowedOrigins.includes(origin.replace(/\/+$/, ''))) {
+          callback(null, true);
+        } else {
+          callback(null, false);
+        }
+      },
+      credentials: true,
+      exposedHeaders: ['X-Response-Time'],
+    }),
+  );
   app.use(express.json({ limit: '1mb' }));
   app.use(cookieParser());
+  app.use(responseTime);
 
   if (env.isDevelopment) {
     app.use(morgan('dev'));
@@ -74,6 +94,30 @@ export function createApp() {
 
   // Mount API router only once
   app.use('/api/v1', api);
+
+  // Interactive OpenAPI documentation (disabled in production unless ENABLE_SWAGGER=true)
+  if (!env.isProduction || process.env.ENABLE_SWAGGER === 'true') {
+    app.get('/api-docs.json', (_req, res) => {
+      res.set('Cache-Control', 'no-store');
+      res.json(swaggerSpec);
+    });
+    app.get('/api-docs/response-time.js', (_req, res) => {
+      res.type('application/javascript').send(SWAGGER_RESPONSE_TIME_SCRIPT);
+    });
+    app.use(
+      '/api-docs',
+      swaggerUi.serve,
+      swaggerUi.setup(swaggerSpec, {
+        explorer: true,
+        customJs: '/api-docs/response-time.js',
+        swaggerOptions: {
+          persistAuthorization: true,
+          displayRequestDuration: true,
+          url: '/api-docs.json',
+        },
+      }),
+    );
+  }
 
   // Error handling
   app.use(notFound);

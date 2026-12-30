@@ -10,6 +10,17 @@ export const createApplication = asyncHandler(async (req, res) => {
   sendSuccess(res, result, 201);
 });
 
+// Edit TC clearance application (TC Clerk).
+export const updateApplication = asyncHandler(async (req, res) => {
+  const result = await clearanceService.updateApplication(
+    req,
+    req.params.clearanceApplicationId,
+    req.body,
+  );
+
+  sendSuccess(res, result);
+});
+
 // CLR-4: Sync missing mandatory departments for an open clearance application.
 export const syncApplicationDepartments = asyncHandler(async (req, res) => {
   const result = await clearanceService.syncApplicationDepartments(

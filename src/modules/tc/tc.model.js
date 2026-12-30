@@ -52,6 +52,65 @@ const tcSchema = new mongoose.Schema(
       default: '',
     },
 
+    lastFeesPaid: {
+      type: String,
+      enum: ['Yes', 'No', ''],
+      default: '',
+    },
+
+    lastFeesPaidDate: {
+      type: Date,
+      default: null,
+    },
+
+    pendingFees: {
+      type: String,
+      enum: ['Yes', 'No', ''],
+      default: '',
+    },
+
+    submissionCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    approvalHistory: {
+      type: [
+        {
+          action: { type: String, required: true },
+          by: { type: ObjectId, ref: 'User', default: null },
+          at: { type: Date, required: true },
+          reason: { type: String, trim: true, default: null },
+          bookSerial: { type: Number, default: null },
+          refNo: { type: String, default: null },
+          submissionCount: { type: Number, default: null },
+        },
+      ],
+      default: [],
+    },
+
+    reprintCount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    printVersions: {
+      type: [
+        {
+          version: { type: Number, required: true },
+          type: { type: String, enum: ['ORIGINAL', 'REPRINT'], required: true },
+          requestedBy: { type: ObjectId, ref: 'User', default: null },
+          printedBy: { type: ObjectId, ref: 'User', default: null },
+          printedAt: { type: Date, required: true },
+          reason: { type: String, trim: true, default: null },
+          snapshot: { type: Mixed, default: null },
+        },
+      ],
+      default: [],
+    },
+
     status: {
       type: String,
       enum: TC_STATUS_LIST,

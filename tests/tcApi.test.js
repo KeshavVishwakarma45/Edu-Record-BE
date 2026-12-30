@@ -9,7 +9,6 @@ import { TcSeries } from '../src/modules/tc/tcSeries.model.js';
 import { AuditLog } from '../src/modules/audit/auditLog.model.js';
 import { File } from '../src/modules/files/file.model.js';
 import { remove as removeStoredFile, save } from '../src/utils/storage.js';
-import { closePdfBrowser } from '../src/modules/tc/tc.pdf.service.js';
 import { Institute } from '../src/modules/institutes/institute.model.js';
 import { CATEGORIES } from '../src/constants/categories.js';
 import { GENDERS } from '../src/constants/genders.js';
@@ -88,7 +87,6 @@ afterAll(async () => {
     });
     for (const file of files) await removeStoredFile(file);
   }
-  await closePdfBrowser();
   await stopDb();
 });
 
@@ -822,24 +820,6 @@ describe('TC workflow safety', () => {
 
     expect(String(approvedTc.snapshot.institute.logo)).toBe(String(logoFile._id));
 
-    // SEC-26: Principal (TC_READ without TC_ISSUE) cannot download official TC PDF.
-    const principalPdf = await request(app)
-      .get(`/api/v1/tcs/${tcId}/pdf`)
-      .set(ssismPrincipalHeaders);
-
-    expect(principalPdf.status).toBe(403);
-
-    // SEC-26: Authorized TC Clerk (TC_ISSUE) can generate/print official TC PDF once.
-    const clerkPdf = await request(app).get(`/api/v1/tcs/${tcId}/pdf`).set(tcClerkHeaders);
-
-    expect(clerkPdf.status).toBe(200);
-    expect(clerkPdf.headers['content-type']).toMatch(/application\/pdf/);
-    expect(clerkPdf.body.subarray(0, 5).toString()).toBe('%PDF-');
-
-    // Second PDF request on the same TC must be rejected (one-time official print).
-    const repeatPdf = await request(app).get(`/api/v1/tcs/${tcId}/pdf`).set(tcClerkHeaders);
-    expect(repeatPdf.status).toBe(409);
-
     await Student.updateOne(
       { tenantId: world.tenantId, instituteId: world.institutes.ssism._id, _id: student._id },
       { $set: { name: 'Changed Live Name' } },
@@ -959,25 +939,6 @@ describe('GET /api/v1/tcs', () => {
 // -------------------------------------------------------------------
 
 describe('Stage 2 TC security policies (SEC-26, CLR-7 / SEC-27)', () => {
-  test('concurrent GET /api/v1/tcs/:id/pdf requests allow only one official print', async () => {
-    const approvedTc = await TC.findOne({
-      tenantId: world.tenantId,
-      instituteId: world.institutes.ssism._id,
-      status: 'approved',
-      pdfPrintedAt: null,
-    }).lean();
-
-    expect(approvedTc).not.toBeNull();
-
-    const [r1, r2] = await Promise.all([
-      request(app).get(`/api/v1/tcs/${approvedTc._id}/pdf`).set(tcClerkHeaders),
-      request(app).get(`/api/v1/tcs/${approvedTc._id}/pdf`).set(tcClerkHeaders),
-    ]);
-
-    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
-    expect(statuses).toEqual([200, 409]);
-  });
-
   test('TC number series can be listed and safely advanced by an institute admin', async () => {
     const createRes = await request(app)
       .post('/api/v1/tcs/series')
@@ -1149,11 +1110,6 @@ describe('Stage 2 TC security policies (SEC-26, CLR-7 / SEC-27)', () => {
       .send({});
     expect(approveRes.status).toBe(200);
     expect(approveRes.body.data.status).toBe('approved');
-
-    const pdfRes = await request(app)
-      .get(`/api/v1/tcs/${appDraft.body.data._id}/pdf`)
-      .set(ssismSuperAdminHeaders);
-    expect(pdfRes.status).toBe(200);
 
     const issueRes = await request(app)
       .post(`/api/v1/tcs/${appDraft.body.data._id}/issue`)
@@ -1353,29 +1309,5 @@ describe('TC module bug-fix regressions', () => {
       .send({});
 
     expect(submitRes.status).toBe(404);
-  });
-
-  test('GET /api/v1/tcs/:id/pdf rolls back pdfPrintedAt when audit logging fails', async () => {
-    const approvedTc = await TC.findOne({
-      tenantId: world.tenantId,
-      instituteId: world.institutes.ssism._id,
-      status: 'approved',
-      pdfPrintedAt: null,
-    }).lean();
-
-    expect(approvedTc).not.toBeNull();
-
-    jest.spyOn(AuditLog, 'create').mockRejectedValueOnce(new Error('Simulated PDF audit failure'));
-
-    const failRes = await request(app).get(`/api/v1/tcs/${approvedTc._id}/pdf`).set(tcClerkHeaders);
-
-    expect(failRes.status).toBe(500);
-
-    const rolledBackTc = await TC.findOne({
-      tenantId: world.tenantId,
-      _id: approvedTc._id,
-    }).lean();
-    expect(rolledBackTc.pdfPrintedAt).toBeNull();
-    expect(rolledBackTc.pdfPrintedBy).toBeNull();
   });
 });

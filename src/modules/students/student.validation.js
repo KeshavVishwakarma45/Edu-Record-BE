@@ -101,7 +101,7 @@ export const createStudentSchema = Joi.object({
     .valid(...CATEGORY_LIST)
     .required(),
   religion: safeText(0, 50).allow('').default(''),
-  address: safeText(0, 500).allow('').default(''),
+  address: safeText(5, 500).required().label('Address'),
   mobile: mobile().allow('').default(''),
   admissionDate: dateOnly().required(),
   courseId: objectId().required(),

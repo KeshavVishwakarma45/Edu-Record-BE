@@ -380,6 +380,7 @@ test('POST /students rolls back student creation when audit logging fails', asyn
         dob: '2005-01-15',
         gender: GENDERS.MALE,
         category: CATEGORIES.GEN,
+        address: 'Dewas, MP',
         admissionDate: '2024-07-01',
         courseId: String(world.courses.SSISM._id),
       });
@@ -408,6 +409,7 @@ test('POST and PATCH /students reject case-insensitive duplicate enrollmentNo', 
       dob: '2005-01-15',
       gender: GENDERS.MALE,
       category: CATEGORIES.GEN,
+      address: 'Dewas, MP',
       admissionDate: '2024-07-01',
       courseId: String(world.courses.SSISM._id),
     });
@@ -424,6 +426,7 @@ test('POST and PATCH /students reject case-insensitive duplicate enrollmentNo', 
       dob: '2005-01-15',
       gender: GENDERS.FEMALE,
       category: CATEGORIES.GEN,
+      address: 'Dewas, MP',
       admissionDate: '2024-07-01',
       courseId: String(world.courses.SSISM._id),
     });

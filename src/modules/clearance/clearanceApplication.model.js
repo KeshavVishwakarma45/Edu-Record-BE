@@ -44,9 +44,22 @@ const clearanceApplicationSchema = new mongoose.Schema(
 
     lastClassAttended: {
       type: String,
-      required: true,
       trim: true,
       maxlength: 100,
+      default: '',
+    },
+
+    leavingYear: {
+      type: String,
+      trim: true,
+      maxlength: 30,
+      default: '',
+    },
+
+    courseCompletionStatus: {
+      type: String,
+      enum: ['COURSE_COMPLETED', 'COURSE_INCOMPLETED', null],
+      default: null,
     },
 
     leavingReason: {
@@ -54,6 +67,13 @@ const clearanceApplicationSchema = new mongoose.Schema(
       required: true,
       trim: true,
       maxlength: 250,
+    },
+
+    leavingReasonOther: {
+      type: String,
+      trim: true,
+      maxlength: 250,
+      default: '',
     },
 
     documentsEnclosed: {
