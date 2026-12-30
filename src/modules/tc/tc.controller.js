@@ -75,6 +75,15 @@ export const pdf = asyncHandler(async (req, res) => {
   res.status(200).send(pdfBuffer);
 });
 
+export const reprint = asyncHandler(async (req, res) => {
+  const pdfBuffer = await pdfService.reprintPdf(req, req.params.id, req.body.reason);
+
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="TC-${req.params.id}-reprint.pdf"`);
+
+  res.status(200).send(pdfBuffer);
+});
+
 export const issue = asyncHandler(async (req, res) => {
   const result = await workflowService.issue(req, req.params.id);
   sendSuccess(res, result);
@@ -90,7 +99,17 @@ export const history = asyncHandler(async (req, res) => {
   sendSuccess(res, result);
 });
 
+export const listSeries = asyncHandler(async (req, res) => {
+  const result = await workflowService.listSeries(req);
+  sendSuccess(res, result);
+});
+
 export const createSeries = asyncHandler(async (req, res) => {
   const result = await workflowService.createSeries(req, req.body);
   sendSuccess(res, result, 201);
+});
+
+export const updateSeries = asyncHandler(async (req, res) => {
+  const result = await workflowService.updateSeries(req, req.params.id, req.body);
+  sendSuccess(res, result);
 });

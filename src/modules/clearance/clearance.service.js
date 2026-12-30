@@ -152,11 +152,24 @@ export async function createApplication(req, data) {
         );
       }
 
+      // Normalize leaving reason: if 'Other', persist the custom reason text as leavingReason
+      // so templates and legacy readers always show the actual reason.
+      const normalizedReason =
+        data.leavingReason === 'Other' && data.leavingReasonOther?.trim()
+          ? data.leavingReasonOther.trim()
+          : data.leavingReason;
+
       // Create the TC clearance application.
       const [application] = await ClearanceApplication.create(
         [
           {
             ...data,
+            leavingReason: normalizedReason,
+            leavingReasonOther:
+              data.leavingReason === 'Other' ? data.leavingReasonOther?.trim() || '' : '',
+            lastClassAttended: data.lastClassAttended || data.leavingYear || '',
+            leavingYear: data.leavingYear || '',
+            courseCompletionStatus: data.courseCompletionStatus || null,
             ...scope,
             studentId: student._id,
             status: 'OPEN',
@@ -220,6 +233,125 @@ export async function createApplication(req, data) {
     }
     throw error;
   }
+}
+
+// Edit an existing TC clearance application (TC Clerk only, before TC approval/issue).
+export async function updateApplication(req, clearanceApplicationId, changes) {
+  ensureSuperAdminReadOnly(req);
+  ensureNotDepartmentQueueOnly(req);
+
+  await findScopedOr404(req, ClearanceApplication, clearanceApplicationId, ENTITY);
+
+  return withTransaction(async (session) => {
+    const scope = scoped(req);
+
+    const application = await ClearanceApplication.findOne({
+      ...scope,
+      _id: clearanceApplicationId,
+    }).session(session);
+
+    if (!application) {
+      throw ApiError.notFound('Clearance application not found');
+    }
+
+    if (application.status === 'CLOSED') {
+      throw ApiError.conflict('Cannot edit a closed clearance application');
+    }
+
+    const lockedTc = await TC.exists({
+      ...scope,
+      clearanceApplicationId: application._id,
+      status: {
+        $in: [
+          TC_STATUSES.PENDING_APPROVAL,
+          TC_STATUSES.SUBMITTED,
+          TC_STATUSES.APPROVED,
+          TC_STATUSES.ISSUED,
+        ],
+      },
+    }).session(session);
+
+    if (lockedTc) {
+      throw ApiError.conflict(
+        'Cannot edit clearance application while its TC is submitted, approved, or issued',
+      );
+    }
+
+    const before = application.toObject();
+    const updates = {
+      updatedBy: req.user.id,
+    };
+
+    if (changes.leavingYear !== undefined) {
+      updates.leavingYear = changes.leavingYear;
+      if (changes.lastClassAttended === undefined) {
+        updates.lastClassAttended = changes.leavingYear || application.lastClassAttended;
+      }
+    }
+
+    if (changes.lastClassAttended !== undefined) {
+      updates.lastClassAttended = changes.lastClassAttended;
+    }
+
+    if (changes.courseCompletionStatus !== undefined) {
+      updates.courseCompletionStatus = changes.courseCompletionStatus || null;
+    }
+
+    if (changes.leavingReason !== undefined) {
+      if (changes.leavingReason === 'Other') {
+        const custom = String(changes.leavingReasonOther ?? '').trim();
+        if (!custom) {
+          throw ApiError.badRequest('Custom leaving reason is required when Other is selected');
+        }
+        updates.leavingReason = custom;
+        updates.leavingReasonOther = custom;
+      } else {
+        updates.leavingReason = changes.leavingReason;
+        updates.leavingReasonOther = '';
+      }
+    }
+
+    if (changes.documentsEnclosed !== undefined) {
+      updates.documentsEnclosed = changes.documentsEnclosed;
+    }
+
+    if (changes.declarations !== undefined) {
+      updates.declarations = changes.declarations;
+    }
+
+    application.set(updates);
+    await application.save({ session });
+
+    // If a draft or rejected TC is linked, keep its reasonForLeaving aligned with the updated application.
+    if (updates.leavingReason !== undefined) {
+      await TC.updateMany(
+        {
+          ...scope,
+          clearanceApplicationId: application._id,
+          status: { $in: [TC_STATUSES.DRAFT, TC_STATUSES.REJECTED] },
+        },
+        {
+          $set: {
+            reasonForLeaving: updates.leavingReason,
+            updatedBy: req.user.id,
+          },
+        },
+        { session },
+      );
+    }
+
+    await audit(
+      req,
+      AUDIT_ACTIONS.UPDATE,
+      ENTITY,
+      application._id,
+      before,
+      application.toObject(),
+      session,
+    );
+
+    return application.toObject();
+  });
 }
 
 // CLR-02: List clearance applications with student and department-wise status.
@@ -463,7 +595,9 @@ async function enrichClearanceItems(req, items) {
       ...scope,
       _id: { $in: applicationIds },
     })
-      .select('lastClassAttended leavingReason createdAt')
+      .select(
+        'lastClassAttended leavingYear courseCompletionStatus leavingReason leavingReasonOther createdAt',
+      )
       .lean(),
 
     Department.find({
@@ -493,7 +627,10 @@ async function enrichClearanceItems(req, items) {
         ? {
             applicationId: application._id,
             lastClassAttended: application.lastClassAttended,
+            leavingYear: application.leavingYear || '',
+            courseCompletionStatus: application.courseCompletionStatus || null,
             leavingReason: application.leavingReason,
+            leavingReasonOther: application.leavingReasonOther || '',
             applicationDate: application.createdAt,
           }
         : null,
@@ -1025,6 +1162,13 @@ export async function updateClearanceItem(req, itemId, changes) {
       throw ApiError.forbidden('Your role cannot update this department clearance');
     }
 
+    // Department In-charge responsibilities are limited to status and remarks (never amount due).
+    if (changes.amountDue !== undefined) {
+      throw ApiError.forbidden(
+        'Department In-charge cannot update amount due. Only Accounts can manage amounts.',
+      );
+    }
+
     departmentFilter = { $in: departmentIds };
     notFoundMessage = 'Clearance item not found in your assigned department';
   } else {
@@ -1287,9 +1431,7 @@ export async function updateClearanceDues(req, itemId, changes) {
       item.accountsRemark = changes.remark;
     }
 
-    if (changes.amountDue > 0) {
-      item.accountsStatus = 'VERIFIED';
-    }
+    item.accountsStatus = 'VERIFIED';
 
     item.accountsUpdatedBy = req.user.id;
     item.accountsUpdatedAt = new Date();

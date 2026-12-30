@@ -17,7 +17,14 @@ import {
 } from '../../constants/clearanceStatuses.js';
 import { STUDENT_STATUSES } from '../../constants/statuses.js';
 import { validateMandatoryClearances } from '../clearance/clearance.service.js';
-import { getActorId, findTc, ensureSuperAdminReadOnly } from './tc.helpers.js';
+import {
+  getActorId,
+  findTc,
+  ensureSuperAdminReadOnly,
+  getLatestStudentResult,
+  normalizeYesNo,
+  ensureBookSerialAvailable,
+} from './tc.helpers.js';
 
 export async function checkEligibility(req, studentId) {
   const student = await Student.findOne({ ...scoped(req), _id: studentId });
@@ -86,26 +93,30 @@ export async function getTCData(req, studentId) {
     throw ApiError.notFound('Student not found');
   }
 
+  const instituteFilter = {
+    tenantId: req.scope.tenantId,
+    instituteId: student.instituteId,
+  };
+
   const course = await Course.findOne({
-    ...scoped(req),
+    ...instituteFilter,
     _id: student.courseId,
   }).lean();
 
   const university = student.universityId
-    ? await University.findOne({
-        ...scoped(req),
-        _id: student.universityId,
-      })
+    ? await University.findById(student.universityId)
         .select('name shortCode enrollmentLabel')
         .lean()
     : null;
 
   const latestApp = await ClearanceApplication.findOne({
-    ...scoped(req),
+    ...instituteFilter,
     studentId: student._id,
   })
     .sort({ createdAt: -1 })
     .lean();
+
+  const latestResult = await getLatestStudentResult(req, student._id, student.instituteId);
 
   let clearanceSummary = null;
 
@@ -127,9 +138,32 @@ export async function getTCData(req, studentId) {
     };
   }
 
+  const warnings = [];
+  const missingStudentFields = [];
+  if (!student.fatherName) missingStudentFields.push("Father's Name");
+  if (!student.motherName) missingStudentFields.push("Mother's Name");
+  if (!student.address) missingStudentFields.push('Address');
+  if (!student.mobile) missingStudentFields.push('Mobile Number');
+  if (!student.enrollmentNo) missingStudentFields.push('Enrollment Number');
+  if (!student.scholarNo) missingStudentFields.push('Scholar Number');
+  if (!student.dob) missingStudentFields.push('Date of Birth');
+  if (!student.category) missingStudentFields.push('Category');
+  if (!course) missingStudentFields.push('Course / Class Admitted');
+
+  if (missingStudentFields.length > 0) {
+    warnings.push(`Missing student profile details: ${missingStudentFields.join(', ')}.`);
+  }
+
+  if (!latestResult) {
+    warnings.push(
+      'No verified examination result record found for this student in the Results module.',
+    );
+  }
+
   return {
     student: {
       _id: student._id,
+      instituteId: student.instituteId,
       scholarNo: student.scholarNo,
       enrollmentNo: student.enrollmentNo,
       rollNo: student.rollNo,
@@ -172,6 +206,19 @@ export async function getTCData(req, studentId) {
         }
       : null,
 
+    result: latestResult,
+    resultAvailable: Boolean(latestResult),
+
+    application: latestApp
+      ? {
+          _id: latestApp._id,
+          leavingReason: latestApp.leavingReason || '',
+          lastClassAttended: latestApp.lastClassAttended || '',
+          leavingYear: latestApp.leavingYear || '',
+          courseCompletionStatus: latestApp.courseCompletionStatus || null,
+        }
+      : null,
+
     academicDetails: {
       academicYear: student.academicYear ?? null,
       semester: student.semester ?? null,
@@ -181,6 +228,7 @@ export async function getTCData(req, studentId) {
 
     clearanceSummary,
     clearanceCheckAvailable: true,
+    warnings,
   };
 }
 
@@ -191,7 +239,15 @@ export async function getTCData(req, studentId) {
 export async function createTC(req, body) {
   ensureSuperAdminReadOnly(req);
 
-  const { studentId, reasonForLeaving = '', conduct = '' } = body;
+  const {
+    studentId,
+    reasonForLeaving = '',
+    conduct = '',
+    bookSerial = null,
+    lastFeesPaid = '',
+    lastFeesPaidDate = null,
+    pendingFees = '',
+  } = body;
 
   const student = await Student.findOne({
     ...scoped(req),
@@ -230,15 +286,35 @@ export async function createTC(req, body) {
     throw ApiError.conflict('A clearance application is required before creating a TC draft');
   }
 
+  // Reuse leavingReason from the Clearance Application if Clerk did not override it
+  let resolvedReason = String(reasonForLeaving || '').trim();
+  if (!resolvedReason) {
+    const app = await ClearanceApplication.findOne({
+      ...scoped(req),
+      _id: eligibility.clearanceApplicationId,
+    })
+      .select('leavingReason')
+      .lean();
+    resolvedReason = app?.leavingReason?.trim() || '';
+  }
+
   try {
     return await withTransaction(async (session) => {
+      if (bookSerial !== null && bookSerial !== undefined) {
+        await ensureBookSerialAvailable(req, req.scope.instituteId, bookSerial, null, session);
+      }
+
       const [tc] = await TC.create(
         [
           {
             studentId: student._id,
             clearanceApplicationId: eligibility.clearanceApplicationId,
-            reasonForLeaving,
+            reasonForLeaving: resolvedReason,
             conduct,
+            bookSerial: bookSerial ?? null,
+            lastFeesPaid: normalizeYesNo(lastFeesPaid),
+            lastFeesPaidDate: lastFeesPaidDate || null,
+            pendingFees: normalizeYesNo(pendingFees),
             status: TC_STATUSES.DRAFT,
             createdBy: getActorId(req),
             updatedBy: getActorId(req),
@@ -254,6 +330,11 @@ export async function createTC(req, body) {
     });
   } catch (error) {
     if (error?.code === 11000) {
+      if (error?.keyPattern?.bookSerial) {
+        throw ApiError.conflict(
+          `Physical TC number ${bookSerial} is already allocated in this institute`,
+        );
+      }
       throw ApiError.conflict(
         'A Transfer Certificate draft or record already exists for this student',
       );
@@ -361,16 +442,23 @@ export async function listTCs(req) {
   const rows = result?.rows ?? [];
   const total = result?.total?.[0]?.count ?? 0;
 
-  await TC.populate(rows, {
-    path: 'studentId',
-    select: 'name scholarNo enrollmentNo rollNo courseId academicYear semester batch',
-    match: scoped(req),
-    populate: {
-      path: 'courseId',
-      select: 'name shortCode branch pattern duration',
+  await TC.populate(rows, [
+    {
+      path: 'studentId',
+      select: 'name scholarNo enrollmentNo rollNo courseId academicYear semester batch',
       match: scoped(req),
+      populate: {
+        path: 'courseId',
+        select: 'name shortCode branch pattern duration',
+        match: scoped(req),
+      },
     },
-  });
+    {
+      path: 'instituteId',
+      select: 'name shortCode',
+      match: { tenantId: req.scope.tenantId },
+    },
+  ]);
 
   return {
     rows,
@@ -400,16 +488,47 @@ export async function getTCById(req, id) {
   const preview = isFinalized ? null : await getTCData(req, tc.studentId);
 
   const snapshot = tc.snapshot;
+  const warnings = [...(preview?.warnings ?? [])];
+
+  if (!isFinalized) {
+    if (!tc.lastFeesPaid) warnings.push('Last Fees Paid status is not specified.');
+    if (!tc.pendingFees) warnings.push('Pending Fees status is not specified.');
+    if (!tc.conduct) warnings.push('Conduct is not selected.');
+  }
 
   return {
     tc: {
       _id: tc._id,
+      instituteId: tc.instituteId,
       studentId: tc.studentId,
       reasonForLeaving: tc.reasonForLeaving,
       conduct: tc.conduct,
+      lastFeesPaid: tc.lastFeesPaid ?? '',
+      lastFeesPaidDate: tc.lastFeesPaidDate ?? null,
+      pendingFees: tc.pendingFees ?? '',
       status: tc.status,
       refNo: tc.refNo,
       bookSerial: tc.bookSerial,
+      submittedAt: tc.submittedAt ?? null,
+      submissionCount: tc.submissionCount ?? 0,
+      approvedAt: tc.approvedAt ?? null,
+      rejectedAt: tc.rejectedAt ?? null,
+      rejectionReason: tc.rejectionReason ?? null,
+      issuedAt: tc.issuedAt ?? null,
+      receivedBy: tc.receivedBy ?? null,
+      cancelledAt: tc.cancelledAt ?? null,
+      cancellationReason: tc.cancellationReason ?? null,
+      pdfPrintedAt: tc.pdfPrintedAt ?? null,
+      reprintCount: tc.reprintCount ?? 0,
+      printVersions: (tc.printVersions ?? []).map((v) => ({
+        version: v.version,
+        type: v.type,
+        requestedBy: v.requestedBy,
+        printedBy: v.printedBy,
+        printedAt: v.printedAt,
+        reason: v.reason,
+      })),
+      approvalHistory: tc.approvalHistory ?? [],
       snapshot: snapshot ?? null,
       createdAt: tc.createdAt,
       updatedAt: tc.updatedAt,
@@ -417,10 +536,12 @@ export async function getTCById(req, id) {
 
     student: snapshot?.student ?? preview?.student,
     course: snapshot?.course ?? preview?.course,
+    result: snapshot?.result ?? preview?.result ?? null,
+    resultAvailable: Boolean(snapshot?.result ?? preview?.result),
 
     academicDetails: snapshot?.academicDetails ?? preview?.academicDetails ?? null,
 
-    academicDetailsAvailable: preview?.academicDetailsAvailable ?? false,
+    academicDetailsAvailable: preview?.academicDetailsAvailable ?? Boolean(snapshot?.student),
 
     clearanceSummary: snapshot
       ? {
@@ -432,11 +553,12 @@ export async function getTCById(req, id) {
       : preview?.clearanceSummary,
 
     clearanceCheckAvailable: true,
+    warnings,
   };
 }
 
 // -------------------------------------------------------------------
-// Update TC draft
+// Update TC draft or rejected TC
 // -------------------------------------------------------------------
 
 export async function updateTC(req, id, changes) {
@@ -445,8 +567,8 @@ export async function updateTC(req, id, changes) {
   return withTransaction(async (session) => {
     const tc = await findTc(req, id, session);
 
-    if (tc.status !== TC_STATUSES.DRAFT) {
-      throw ApiError.conflict('Only draft TCs can be updated');
+    if (![TC_STATUSES.DRAFT, TC_STATUSES.REJECTED].includes(tc.status)) {
+      throw ApiError.conflict('Only draft or rejected TCs can be updated');
     }
 
     const before = tc.toObject();
@@ -462,26 +584,66 @@ export async function updateTC(req, id, changes) {
       updates.conduct = changes.conduct;
     }
 
-    const updatedTc = await TC.findOneAndUpdate(
-      {
-        ...scoped(req),
-        _id: id,
-        status: TC_STATUSES.DRAFT,
-      },
-      { $set: updates },
-      {
-        session,
-        returnDocument: 'after',
-        runValidators: true,
-      },
-    );
-
-    if (!updatedTc) {
-      throw ApiError.conflict('Only draft TCs can be updated');
+    if (changes.lastFeesPaid !== undefined) {
+      updates.lastFeesPaid = normalizeYesNo(changes.lastFeesPaid);
     }
 
-    await audit(req, AUDIT_ACTIONS.UPDATE, 'tc', updatedTc._id, before, updatedTc, session);
+    if (changes.lastFeesPaidDate !== undefined) {
+      updates.lastFeesPaidDate = changes.lastFeesPaidDate || null;
+    }
 
-    return updatedTc;
+    if (changes.pendingFees !== undefined) {
+      updates.pendingFees = normalizeYesNo(changes.pendingFees);
+    }
+
+    if (changes.bookSerial !== undefined) {
+      const wasRejected =
+        tc.status === TC_STATUSES.REJECTED ||
+        (tc.approvalHistory ?? []).some((entry) => entry.action === 'REJECTED');
+
+      if (tc.bookSerial !== null && tc.bookSerial !== undefined && wasRejected) {
+        if (changes.bookSerial !== tc.bookSerial) {
+          throw ApiError.conflict(
+            'Reserved physical TC number must be retained after rejection and cannot be changed',
+          );
+        }
+      } else if (changes.bookSerial !== null) {
+        await ensureBookSerialAvailable(req, tc.instituteId, changes.bookSerial, tc._id, session);
+        updates.bookSerial = changes.bookSerial;
+      } else {
+        updates.bookSerial = null;
+      }
+    }
+
+    try {
+      const updatedTc = await TC.findOneAndUpdate(
+        {
+          ...scoped(req),
+          _id: id,
+          status: tc.status,
+        },
+        { $set: updates },
+        {
+          session,
+          returnDocument: 'after',
+          runValidators: true,
+        },
+      );
+
+      if (!updatedTc) {
+        throw ApiError.conflict('Only draft or rejected TCs can be updated');
+      }
+
+      await audit(req, AUDIT_ACTIONS.UPDATE, 'tc', updatedTc._id, before, updatedTc, session);
+
+      return updatedTc;
+    } catch (error) {
+      if (error?.code === 11000 && error?.keyPattern?.bookSerial) {
+        throw ApiError.conflict(
+          `Physical TC number ${changes.bookSerial} is already allocated in this institute`,
+        );
+      }
+      throw error;
+    }
   });
 }

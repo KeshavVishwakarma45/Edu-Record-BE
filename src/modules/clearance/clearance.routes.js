@@ -8,6 +8,7 @@ import { PERMISSIONS } from '../../constants/permissions.js';
 
 import {
   createClearanceApplicationSchema,
+  updateClearanceApplicationSchema,
   listClearanceApplicationsQuery,
   listClearanceQueueQuery,
   listPendingDuesQuery,
@@ -146,6 +147,16 @@ router.post(
   requirePermission(PERMISSIONS.TC_APPLY),
   validate({ body: createClearanceApplicationSchema }),
   controller.createApplication,
+);
+
+// Edit TC clearance application (TC Clerk only, before TC approval/issue).
+router.patch(
+  '/applications/:clearanceApplicationId',
+  auth,
+  tenantScope,
+  requirePermission(PERMISSIONS.TC_APPLY),
+  validate({ params: clearanceApplicationIdParams, body: updateClearanceApplicationSchema }),
+  controller.updateApplication,
 );
 
 // CLR-4: Sync newly added mandatory departments to an open clearance application.

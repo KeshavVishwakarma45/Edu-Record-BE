@@ -17,7 +17,9 @@ import {
   rejectTcSchema,
   issueTcSchema,
   submitTcSchema,
+  reprintTcSchema,
   createTcSeriesSchema,
+  updateTcSeriesSchema,
   cancelTcSchema,
 } from './tc.validation.js';
 
@@ -26,6 +28,14 @@ import * as controller from './tc.controller.js';
 const router = Router();
 
 // TC series are configured from the physical register's next available number.
+router.get(
+  '/series',
+  auth,
+  tenantScope,
+  requirePermission(PERMISSIONS.TC_READ),
+  controller.listSeries,
+);
+
 router.post(
   '/series',
   auth,
@@ -33,6 +43,15 @@ router.post(
   requirePermission(PERMISSIONS.SETUP_MANAGE),
   validate({ body: createTcSeriesSchema }),
   controller.createSeries,
+);
+
+router.patch(
+  '/series/:id',
+  auth,
+  tenantScope,
+  requirePermission(PERMISSIONS.SETUP_MANAGE),
+  validate({ params: tcIdParams, body: updateTcSeriesSchema }),
+  controller.updateSeries,
 );
 
 // Draft creation.
@@ -121,6 +140,16 @@ router.get(
   tcPdfLimiter,
   validate({ params: tcIdParams }),
   controller.pdf,
+);
+
+router.post(
+  '/:id/reprint',
+  auth,
+  tenantScope,
+  requirePermission(PERMISSIONS.TC_ISSUE),
+  tcPdfLimiter,
+  validate({ params: tcIdParams, body: reprintTcSchema }),
+  controller.reprint,
 );
 
 router.post(

@@ -1,4 +1,5 @@
 import { TC } from './tc.model.js';
+import { Result } from '../results/result.model.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { scoped } from '../../utils/scoped.js';
 import { findScopedOr404 } from '../../utils/findScoped.js';
@@ -67,6 +68,76 @@ export function formatDate(value) {
   }).format(date);
 }
 
+export function normalizeYesNo(value) {
+  const normalized = String(value ?? '')
+    .trim()
+    .toLowerCase();
+  if (normalized === 'yes') return 'Yes';
+  if (normalized === 'no') return 'No';
+  return '';
+}
+
+export async function ensureBookSerialAvailable(
+  req,
+  instituteId,
+  bookSerial,
+  excludeTcId = null,
+  session = null,
+) {
+  if (bookSerial === null || bookSerial === undefined) return;
+  const query = {
+    tenantId: req.scope.tenantId,
+    instituteId,
+    bookSerial,
+    ...(excludeTcId ? { _id: { $ne: excludeTcId } } : {}),
+  };
+  const existing = await TC.findOne(query).select('_id bookSerial').session(session).lean();
+  if (existing) {
+    throw ApiError.conflict(
+      `Physical TC number ${bookSerial} is already allocated in this institute`,
+    );
+  }
+}
+
+export async function getLatestStudentResult(req, studentId, instituteId, session = null) {
+  const query = Result.findOne({
+    tenantId: req.scope.tenantId,
+    instituteId,
+    studentId,
+  })
+    .sort({ resultDate: -1, createdAt: -1 })
+    .lean();
+
+  if (session) query.session(session);
+  const result = await query;
+  if (!result) return null;
+
+  const lastExamination = [result.examTerm, result.session ? `(${result.session})` : '']
+    .filter(Boolean)
+    .join(' ');
+
+  return {
+    _id: result._id,
+    examTerm: result.examTerm,
+    session: result.session,
+    lastExamination,
+    resultStatus: result.resultStatus || '',
+    division: result.division || '',
+    cgpa: result.cgpa ?? null,
+    resultDate: result.resultDate ?? null,
+  };
+}
+
+function formatYear(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+  }).format(date);
+}
+
 export function buildPdfData(snapshot) {
   const institute = snapshot.institute ?? {};
   const university = snapshot.university ?? {};
@@ -74,6 +145,15 @@ export function buildPdfData(snapshot) {
   const course = snapshot.course ?? {};
   const tc = snapshot.tc ?? {};
   const numbering = snapshot.numbering ?? {};
+  const result = snapshot.result ?? {};
+
+  const admissionYear =
+    formatYear(student.admissionDate) || (student.batch ? String(student.batch) : '');
+  const leavingYear = tc.leavingYear || formatYear(snapshot.approvedAt);
+  const cgpaText =
+    result.cgpa !== null && result.cgpa !== undefined && result.cgpa !== ''
+      ? `(CGPA: ${result.cgpa})`
+      : '';
 
   return {
     // Institute details
@@ -104,21 +184,21 @@ export function buildPdfData(snapshot) {
     courseName: course.name,
     branch: student.branch || course.branch,
 
-    // TC details
+    // TC & academic details
     reasonForLeaving: tc.reasonForLeaving,
     conduct: tc.conduct,
     refNo: numbering.refNo,
     bookSerial: numbering.bookSerial,
-    lastExamination: '',
-    resultStatus: '',
-    division: '',
-    cgpa: '',
-    resultDate: '',
-    lastFeesPaid: '',
-    lastFeesPaidDate: '',
-    pendingFees: '',
-    admissionYear: '',
-    leavingYear: '',
+    lastExamination: result.lastExamination || '',
+    resultStatus: result.resultStatus || '',
+    division: result.division || '',
+    cgpa: cgpaText,
+    resultDate: formatDate(result.resultDate),
+    lastFeesPaid: tc.lastFeesPaid || '',
+    lastFeesPaidDate: formatDate(tc.lastFeesPaidDate),
+    pendingFees: tc.pendingFees || '',
+    admissionYear,
+    leavingYear,
     approvedAt: formatDate(snapshot.approvedAt),
   };
 }

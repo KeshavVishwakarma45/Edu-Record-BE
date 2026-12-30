@@ -37,6 +37,10 @@ if (
   process.exit(1);
 }
 
+const parsedSlowThreshold = Number(process.env.SLOW_API_THRESHOLD_MS);
+const SLOW_API_THRESHOLD_MS =
+  Number.isFinite(parsedSlowThreshold) && parsedSlowThreshold > 0 ? parsedSlowThreshold : 1000;
+
 export const env = {
   PORT: Number(process.env.PORT),
   NODE_ENV: process.env.NODE_ENV,
@@ -47,6 +51,7 @@ export const env = {
   // Relative paths are resolved from the server folder, not from wherever npm was started
   UPLOAD_DIR: path.resolve(serverRoot, process.env.UPLOAD_DIR),
   SEED_PASSWORD: process.env.SEED_PASSWORD,
+  SLOW_API_THRESHOLD_MS,
   isDevelopment: process.env.NODE_ENV === 'development',
   isProduction: process.env.NODE_ENV === 'production',
 };
