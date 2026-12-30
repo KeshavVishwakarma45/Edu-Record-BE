@@ -1,6 +1,6 @@
 import Joi from 'joi';
 import { objectId, mobile } from '../../utils/validators.js';
-import { RECEIVER_TYPE_LIST } from '../../constants/handover.js';
+import { RECEIVER_TYPES, RECEIVER_TYPE_LIST } from '../../constants/handover.js';
 
 export const studentIdParams = Joi.object({
   studentId: objectId().required(),
@@ -23,6 +23,28 @@ export const submitHandoverSchema = Joi.object({
   receiverName: Joi.string().trim().min(2).max(100).required(),
 
   receiverMobile: mobile().required(),
+
+  relationship: Joi.when('receiverType', {
+    is: RECEIVER_TYPES.AUTHORIZED_PERSON,
+    then: Joi.string().trim().min(2).max(100).required().label('Relationship with student'),
+    otherwise: Joi.string().trim().allow('', null).default(null),
+  }),
+
+  collectionDate: Joi.when('receiverType', {
+    is: RECEIVER_TYPES.AUTHORIZED_PERSON,
+    then: Joi.date().iso().required().label('Collection date'),
+    otherwise: Joi.date().iso().allow(null, '').default(null),
+  }),
+
+  collectorAddress: Joi.when('receiverType', {
+    is: RECEIVER_TYPES.AUTHORIZED_PERSON,
+    then: Joi.string().trim().min(3).max(300).required().label('Address'),
+    otherwise: Joi.string().trim().allow('', null).default(null),
+  }),
+
+  tcId: objectId().allow(null).default(null),
+
+  isTcHandover: Joi.boolean().default(false),
 
   receiverPhotoId: objectId().required(),
 

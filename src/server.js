@@ -1,7 +1,6 @@
 import { env } from './config/env.js';
 import { connectDB, disconnectDB } from './config/db.js';
 import { createApp } from './app.js';
-import { closePdfBrowser } from './modules/tc/tc.pdf.service.js';
 
 // Connect to the database first, then start accepting requests
 await connectDB();
@@ -26,7 +25,6 @@ async function shutdown(signal) {
 
   try {
     await new Promise((resolve) => server.close(resolve));
-    await closePdfBrowser();
     await disconnectDB();
     clearTimeout(forceTimer);
     process.exit(0);

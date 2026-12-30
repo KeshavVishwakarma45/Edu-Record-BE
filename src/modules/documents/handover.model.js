@@ -9,7 +9,7 @@ import {
   HANDOVER_STATUS_LIST,
 } from '../../constants/handover.js';
 
-const { ObjectId } = mongoose.Schema.Types;
+const { ObjectId, Mixed } = mongoose.Schema.Types;
 
 const handoverSchema = new mongoose.Schema(
   {
@@ -70,6 +70,39 @@ const handoverSchema = new mongoose.Schema(
       trim: true,
     },
 
+    relationship: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+
+    collectionDate: {
+      type: Date,
+      default: null,
+    },
+
+    collectorAddress: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+
+    tcId: {
+      type: ObjectId,
+      ref: 'TC',
+      default: null,
+    },
+
+    isTcHandover: {
+      type: Boolean,
+      default: false,
+    },
+
+    studentSnapshot: {
+      type: Mixed,
+      default: null,
+    },
+
     receiverPhotoId: {
       type: ObjectId,
       ref: 'File',
@@ -118,6 +151,20 @@ handoverSchema.index({
   instituteId: 1,
   documentIds: 1,
 });
+
+// Enforce one-time TC document handover per student per institute
+handoverSchema.index(
+  {
+    tenantId: 1,
+    instituteId: 1,
+    studentId: 1,
+    isTcHandover: 1,
+  },
+  {
+    unique: true,
+    partialFilterExpression: { isTcHandover: true },
+  },
+);
 
 handoverSchema.plugin(tenantGuard);
 handoverSchema.plugin(actorFields);

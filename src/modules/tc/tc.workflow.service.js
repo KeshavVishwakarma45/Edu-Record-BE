@@ -10,7 +10,12 @@ import { withTransaction } from '../../utils/transaction.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { TC_STATUSES } from '../../constants/tcStatuses.js';
 import { STUDENT_STATUSES } from '../../constants/statuses.js';
-import { getActorId, findTc, checkMandatoryClearances } from './tc.helpers.js';
+import {
+  getActorId,
+  findTc,
+  checkMandatoryClearances,
+  ensureBookSerialAvailable,
+} from './tc.helpers.js';
 import * as storage from '../../utils/storage.js';
 
 const ENTITY = 'tc';
@@ -23,12 +28,24 @@ export async function submit(req, id) {
   return withTransaction(async (session) => {
     const tc = await findTc(req, id, session);
 
-    if (tc.status !== TC_STATUSES.DRAFT) {
-      throw ApiError.conflict('Only draft TC can be submitted for approval');
+    if (![TC_STATUSES.DRAFT, TC_STATUSES.REJECTED].includes(tc.status)) {
+      throw ApiError.conflict('Only draft or rejected TC can be submitted for approval');
     }
 
     if (!tc.reasonForLeaving?.trim()) {
       throw ApiError.badRequest('Reason for leaving is required');
+    }
+
+    let resolvedBookSerial = tc.bookSerial ?? null;
+    const requestedSerial = req.body?.bookSerial;
+    if (requestedSerial !== undefined && requestedSerial !== null) {
+      if (resolvedBookSerial !== null && resolvedBookSerial !== requestedSerial) {
+        throw ApiError.conflict('Reserved physical TC number cannot be changed once allocated');
+      }
+      if (resolvedBookSerial === null) {
+        await ensureBookSerialAvailable(req, tc.instituteId, requestedSerial, tc._id, session);
+        resolvedBookSerial = requestedSerial;
+      }
     }
 
     // Conduct is optional. A blank Conduct field must not block submission.
@@ -46,35 +63,58 @@ export async function submit(req, id) {
 
     const before = tc.toObject();
     const submittedAt = new Date();
+    const isResubmission = tc.status === TC_STATUSES.REJECTED;
+    const nextSubmissionCount = (tc.submissionCount ?? 0) + 1;
+    const actorUserId = getActorId(req);
 
-    const submittedTc = await TC.findOneAndUpdate(
-      { ...scoped(req), _id: id, status: TC_STATUSES.DRAFT },
-      {
-        $set: {
-          status: TC_STATUSES.PENDING_APPROVAL,
-          submittedBy: getActorId(req),
-          submittedAt,
-          updatedBy: getActorId(req),
+    try {
+      const submittedTc = await TC.findOneAndUpdate(
+        { ...scoped(req), _id: id, status: tc.status },
+        {
+          $set: {
+            status: TC_STATUSES.PENDING_APPROVAL,
+            bookSerial: resolvedBookSerial,
+            submissionCount: nextSubmissionCount,
+            submittedBy: actorUserId,
+            submittedAt,
+            updatedBy: actorUserId,
+          },
+          $push: {
+            approvalHistory: {
+              action: isResubmission ? 'RESUBMITTED' : 'SUBMITTED',
+              by: actorUserId,
+              at: submittedAt,
+              bookSerial: resolvedBookSerial,
+              submissionCount: nextSubmissionCount,
+            },
+          },
         },
-      },
-      { session, returnDocument: 'after', runValidators: true },
-    );
+        { session, returnDocument: 'after', runValidators: true },
+      );
 
-    if (!submittedTc) {
-      throw ApiError.conflict('TC was already submitted or its status changed');
+      if (!submittedTc) {
+        throw ApiError.conflict('TC was already submitted or its status changed');
+      }
+
+      await audit(
+        req,
+        AUDIT_ACTIONS.TC_SUBMITTED,
+        ENTITY,
+        submittedTc._id,
+        before,
+        submittedTc,
+        session,
+      );
+
+      return submittedTc;
+    } catch (error) {
+      if (error?.code === 11000 && error?.keyPattern?.bookSerial) {
+        throw ApiError.conflict(
+          `Physical TC number ${resolvedBookSerial} is already allocated in this institute`,
+        );
+      }
+      throw error;
     }
-
-    await audit(
-      req,
-      AUDIT_ACTIONS.TC_SUBMITTED,
-      ENTITY,
-      submittedTc._id,
-      before,
-      submittedTc,
-      session,
-    );
-
-    return submittedTc;
   });
 }
 
@@ -98,7 +138,10 @@ export async function reject(req, id) {
 
     const before = tc.toObject();
     const rejectedAt = new Date();
+    const actorUserId = getActorId(req);
 
+    // Note: tc.bookSerial is intentionally preserved on rejection so the Clerk retains
+    // the same reserved physical TC number during correction and resubmission.
     const rejectedTc = await TC.findOneAndUpdate(
       {
         ...scoped(req),
@@ -109,9 +152,19 @@ export async function reject(req, id) {
         $set: {
           status: TC_STATUSES.REJECTED,
           rejectionReason,
-          rejectedBy: getActorId(req),
+          rejectedBy: actorUserId,
           rejectedAt,
-          updatedBy: getActorId(req),
+          updatedBy: actorUserId,
+        },
+        $push: {
+          approvalHistory: {
+            action: 'REJECTED',
+            by: actorUserId,
+            at: rejectedAt,
+            reason: rejectionReason,
+            bookSerial: tc.bookSerial ?? null,
+            submissionCount: tc.submissionCount ?? 1,
+          },
         },
       },
       {
@@ -223,10 +276,11 @@ export async function updateSeries(req, id, data) {
       throw ApiError.notFound('TC number series not found');
     }
 
-    const before = series.toObject();
     if (data.nextNumber < series.nextNumber) {
-      throw ApiError.conflict('Next number cannot be lower than the current next number');
+      throw ApiError.conflict('Next number cannot be moved backwards');
     }
+
+    const before = series.toObject();
     series.nextNumber = data.nextNumber;
     series.updatedBy = getActorId(req);
 
@@ -515,6 +569,9 @@ export async function history(req, id) {
         ? {
             status: log.after.status ?? null,
             rejectionReason: log.after.rejectionReason ?? null,
+            cancellationReason: log.after.cancellationReason ?? null,
+            reprintReason: log.after.reason ?? null,
+            version: log.after.version ?? null,
             refNo: log.after.refNo ?? null,
             bookSerial: log.after.bookSerial ?? null,
             receivedBy: log.after.receivedBy ?? null,

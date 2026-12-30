@@ -5,7 +5,6 @@ import { tenantScope } from '../../middleware/tenantScope.js';
 import { requirePermission } from '../../middleware/requirePermission.js';
 import { validate } from '../../middleware/validate.js';
 import { uploadImages } from '../../middleware/upload.js';
-import { tcPdfLimiter } from '../../middleware/rateLimit.js';
 
 import { PERMISSIONS } from '../../constants/permissions.js';
 
@@ -27,15 +26,6 @@ import * as controller from './tc.controller.js';
 const router = Router();
 
 // TC series are configured from the physical register's next available number.
-router.post(
-  '/series',
-  auth,
-  tenantScope,
-  requirePermission(PERMISSIONS.SETUP_MANAGE),
-  validate({ body: createTcSeriesSchema }),
-  controller.createSeries,
-);
-// List TC number series.
 router.get(
   '/series',
   auth,
@@ -44,6 +34,14 @@ router.get(
   controller.listSeries,
 );
 
+router.post(
+  '/series',
+  auth,
+  tenantScope,
+  requirePermission(PERMISSIONS.SETUP_MANAGE),
+  validate({ body: createTcSeriesSchema }),
+  controller.createSeries,
+);
 // Update the next unused TC number.
 router.patch(
   '/series/:id',
@@ -74,7 +72,7 @@ router.get(
 );
 
 // Read-only institute-specific template preview.
-// This route must remain separate from the official PDF endpoint.
+// This route serves the read-only HTML template preview.
 router.get(
   '/:id/preview',
   auth,
@@ -129,16 +127,6 @@ router.post(
   requirePermission(PERMISSIONS.TC_APPROVE),
   validate({ params: tcIdParams, body: rejectTcSchema }),
   controller.reject,
-);
-
-router.get(
-  '/:id/pdf',
-  auth,
-  tenantScope,
-  requirePermission(PERMISSIONS.TC_ISSUE),
-  tcPdfLimiter,
-  validate({ params: tcIdParams }),
-  controller.pdf,
 );
 
 router.post(

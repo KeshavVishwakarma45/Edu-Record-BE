@@ -21,11 +21,47 @@ const declarationsSchema = Joi.object({
 // CLR-01: Create TC clearance application.
 export const createClearanceApplicationSchema = Joi.object({
   studentId: objectId().required(),
-  lastClassAttended: Joi.string().trim().min(1).max(100).required(),
+  lastClassAttended: Joi.string().trim().max(100).allow('').default(''),
+  leavingYear: Joi.string().trim().max(30).allow('').default(''),
+  courseCompletionStatus: Joi.string()
+    .valid('COURSE_COMPLETED', 'COURSE_INCOMPLETED')
+    .allow(null, '')
+    .default(null),
   leavingReason: Joi.string().trim().min(1).max(250).required(),
+  leavingReasonOther: Joi.when('leavingReason', {
+    is: 'Other',
+    then: Joi.string().trim().min(3).max(250).required().label('Custom leaving reason'),
+    otherwise: Joi.string().trim().max(250).allow('').default(''),
+  }),
   documentsEnclosed: documentsEnclosedSchema.required(),
   declarations: declarationsSchema.required(),
-}).unknown(false);
+})
+  .custom((value, helpers) => {
+    if (!value.lastClassAttended && !value.leavingYear) {
+      return helpers.message('Either leavingYear or lastClassAttended is required');
+    }
+    return value;
+  })
+  .unknown(false);
+
+// Edit TC clearance application (TC Clerk).
+export const updateClearanceApplicationSchema = Joi.object({
+  lastClassAttended: Joi.string().trim().max(100).allow(''),
+  leavingYear: Joi.string().trim().max(30).allow(''),
+  courseCompletionStatus: Joi.string()
+    .valid('COURSE_COMPLETED', 'COURSE_INCOMPLETED')
+    .allow(null, ''),
+  leavingReason: Joi.string().trim().min(1).max(250),
+  leavingReasonOther: Joi.when('leavingReason', {
+    is: 'Other',
+    then: Joi.string().trim().min(3).max(250).required().label('Custom leaving reason'),
+    otherwise: Joi.string().trim().max(250).allow(''),
+  }),
+  documentsEnclosed: documentsEnclosedSchema,
+  declarations: declarationsSchema,
+})
+  .min(1)
+  .unknown(false);
 
 // CLR-03: Department updates its own clearance item.
 // NOT_CLEAR requires a reason.

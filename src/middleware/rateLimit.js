@@ -59,21 +59,3 @@ export const importLimiter = rateLimit({
     });
   },
 });
-
-// TC PDF: limit repeated PDF generation requests per IP.
-export const tcPdfLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  limit: 20,
-  standardHeaders: 'draft-8',
-  legacyHeaders: false,
-  keyGenerator: (req) => `ip:${ipKeyGenerator(req.ip)}`,
-  handler: (_req, res) => {
-    res.status(429).json({
-      success: false,
-      error: {
-        code: ERROR_CODES.TOO_MANY_REQUESTS,
-        message: 'Too many TC PDF requests. Please wait 15 minutes and try again.',
-      },
-    });
-  },
-});

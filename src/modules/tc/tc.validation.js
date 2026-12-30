@@ -9,6 +9,10 @@ export const createTcSchema = Joi.object({
   studentId: objectId().required(),
   reasonForLeaving: Joi.string().trim().allow('').default(''),
   conduct: Joi.string().trim().allow('').default(''),
+  bookSerial: Joi.number().integer().min(1).allow(null).default(null),
+  lastFeesPaid: Joi.string().trim().valid('Yes', 'No', 'yes', 'no', '').default(''),
+  lastFeesPaidDate: Joi.date().iso().allow(null, '').default(null),
+  pendingFees: Joi.string().trim().valid('Yes', 'No', 'yes', 'no', '').default(''),
 });
 
 export const listTcsQuery = listQuery(['createdAt', 'status', 'refNo', 'bookSerial'], {
@@ -20,10 +24,16 @@ export const listTcsQuery = listQuery(['createdAt', 'status', 'refNo', 'bookSeri
 export const updateTcSchema = Joi.object({
   reasonForLeaving: Joi.string().trim().allow(''),
   conduct: Joi.string().trim().allow(''),
+  bookSerial: Joi.number().integer().min(1).allow(null),
+  lastFeesPaid: Joi.string().trim().valid('Yes', 'No', 'yes', 'no', ''),
+  lastFeesPaidDate: Joi.date().iso().allow(null, ''),
+  pendingFees: Joi.string().trim().valid('Yes', 'No', 'yes', 'no', ''),
 }).min(1);
 
-// TC submission does not accept editable fields.
-export const submitTcSchema = Joi.object({});
+// TC submission optionally accepts the physical TC book serial number if not yet reserved.
+export const submitTcSchema = Joi.object({
+  bookSerial: Joi.number().integer().min(1).allow(null),
+});
 
 // Rejection requires a mandatory reason.
 export const rejectTcSchema = Joi.object({

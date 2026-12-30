@@ -10,9 +10,15 @@ import { nextNumber } from '../../utils/counter.js';
 import { AUDIT_ACTIONS } from '../../constants/auditActions.js';
 import { TC_STATUSES } from '../../constants/tcStatuses.js';
 import { STUDENT_STATUSES } from '../../constants/statuses.js';
-import { getActorId, findTc, checkMandatoryClearances } from './tc.helpers.js';
+import {
+  getActorId,
+  findTc,
+  checkMandatoryClearances,
+  getLatestStudentResult,
+} from './tc.helpers.js';
 import { Affiliation } from '../institutes/affiliation.model.js';
 import { University } from '../institutes/university.model.js';
+import { ClearanceApplication } from '../clearance/clearanceApplication.model.js';
 
 const ENTITY = 'tc';
 
@@ -98,11 +104,25 @@ export async function approve(req, id) {
       session,
     });
 
-    const serialNumber = await nextNumber(req, {
-      kind: 'serial',
-      year: null,
-      session,
-    });
+    // Retain the Clerk's manually reserved physical TC number if already allocated;
+    // only allocate from the serial series when not yet set.
+    const bookSerial =
+      tc.bookSerial !== null && tc.bookSerial !== undefined
+        ? tc.bookSerial
+        : await nextNumber(req, {
+            kind: 'serial',
+            year: null,
+            session,
+          });
+
+    const latestResult = await getLatestStudentResult(req, student._id, tc.instituteId, session);
+    const clearanceApp = await ClearanceApplication.findOne({
+      ...scoped(req),
+      _id: tc.clearanceApplicationId,
+    })
+      .select('leavingYear courseCompletionStatus leavingReason')
+      .session(session)
+      .lean();
 
     const currentYear = Number(
       new Intl.DateTimeFormat('en-US', {
@@ -113,8 +133,8 @@ export async function approve(req, id) {
 
     const refNo = `${institute.shortCode}/TC/${currentYear}/` + `${course.shortCode}/${refNumber}`;
 
-    const bookSerial = serialNumber;
     const approvedAt = new Date();
+    const actorUserId = getActorId(req);
 
     const snapshot = {
       institute: {
@@ -123,7 +143,7 @@ export async function approve(req, id) {
         address: institute.address,
         principalName: institute.principalName,
 
-        // Preserve institute asset references for PDF generation
+        // Preserve institute asset references for HTML template preview
         logo: institute.logo,
         sealImage: institute.sealImage,
         principalSignature: institute.principalSignature,
@@ -139,9 +159,16 @@ export async function approve(req, id) {
 
       course: course.toObject(),
 
+      result: latestResult,
+
       tc: {
         reasonForLeaving: tc.reasonForLeaving,
         conduct: tc.conduct,
+        leavingYear: clearanceApp?.leavingYear || '',
+        courseCompletionStatus: clearanceApp?.courseCompletionStatus || null,
+        lastFeesPaid: tc.lastFeesPaid ?? '',
+        lastFeesPaidDate: tc.lastFeesPaidDate ?? null,
+        pendingFees: tc.pendingFees ?? '',
       },
 
       numbering: {
@@ -168,9 +195,19 @@ export async function approve(req, id) {
           refNo,
           bookSerial,
           snapshot,
-          approvedBy: getActorId(req),
+          approvedBy: actorUserId,
           approvedAt,
-          updatedBy: getActorId(req),
+          updatedBy: actorUserId,
+        },
+        $push: {
+          approvalHistory: {
+            action: 'APPROVED',
+            by: actorUserId,
+            at: approvedAt,
+            refNo,
+            bookSerial,
+            submissionCount: tc.submissionCount ?? 1,
+          },
         },
       },
       {

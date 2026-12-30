@@ -187,6 +187,7 @@ describe('Independent Security Regression Tests', () => {
       dob: '2004-05-10',
       gender: GENDERS.MALE,
       category: CATEGORIES.GEN,
+      address: 'Dewas, MP',
       admissionDate: '2024-07-01',
     });
 
@@ -298,6 +299,7 @@ describe('Independent Security Regression Tests', () => {
       dob: '2004-05-10',
       gender: GENDERS.MALE,
       category: CATEGORIES.GEN,
+      address: 'Dewas, MP',
       admissionDate: '2024-07-01',
       deletedAt: new Date(),
     });
@@ -381,6 +383,7 @@ describe('Independent Security Regression Tests', () => {
       dob: '2004-05-10',
       gender: GENDERS.FEMALE,
       category: CATEGORIES.GEN,
+      address: 'Dewas, MP',
       admissionDate: '2024-07-01',
       deletedAt: new Date(),
     });
@@ -411,6 +414,7 @@ describe('Independent Security Regression Tests', () => {
         dob: '2004-05-10',
         gender: GENDERS.MALE,
         category: CATEGORIES.GEN,
+        address: 'Dewas, MP',
         admissionDate: '2024-07-01',
         courseId: String(world.courses.SSISM._id),
       });
@@ -426,6 +430,7 @@ describe('Independent Security Regression Tests', () => {
         dob: '2004-05-10',
         gender: GENDERS.MALE,
         category: CATEGORIES.GEN,
+        address: 'Dewas, MP',
         admissionDate: '2024-07-01',
         courseId: String(world.courses.SSISM._id),
       });
@@ -441,6 +446,7 @@ describe('Independent Security Regression Tests', () => {
         dob: '2004-05-10',
         gender: GENDERS.MALE,
         category: CATEGORIES.GEN,
+        address: 'Dewas, MP',
         admissionDate: '2024-07-01',
         courseId: String(world.courses.SSISM._id),
       });
@@ -482,6 +488,7 @@ describe('Independent Security Regression Tests', () => {
       dob: '2004-05-10',
       gender: GENDERS.MALE,
       category: CATEGORIES.GEN,
+      address: 'Dewas, MP',
       admissionDate: '2024-07-01',
       deletedAt: new Date(),
     });
@@ -541,6 +548,7 @@ describe('Independent Security Regression Tests', () => {
       dob: '2004-05-10',
       gender: GENDERS.MALE,
       category: CATEGORIES.GEN,
+      address: 'Dewas, MP',
       admissionDate: '2024-07-01',
     });
 
@@ -614,6 +622,7 @@ describe('Independent Security Regression Tests', () => {
       dob: '2004-05-10',
       gender: GENDERS.MALE,
       category: CATEGORIES.GEN,
+      address: 'Dewas, MP',
       admissionDate: '2024-07-01',
     });
 

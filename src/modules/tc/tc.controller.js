@@ -4,7 +4,6 @@ import { sendSuccess, sendList } from '../../utils/response.js';
 import * as draftsService from './tc.drafts.service.js';
 import * as approvalService from './tc.approval.service.js';
 import * as workflowService from './tc.workflow.service.js';
-import * as pdfService from './tc.pdf.service.js';
 import * as previewService from './tc.preview.service.js';
 
 // Eligibility and preview
@@ -66,15 +65,6 @@ export const reject = asyncHandler(async (req, res) => {
   sendSuccess(res, result);
 });
 
-export const pdf = asyncHandler(async (req, res) => {
-  const pdfBuffer = await pdfService.generatePdf(req, req.params.id);
-
-  res.setHeader('Content-Type', 'application/pdf');
-  res.setHeader('Content-Disposition', `inline; filename="TC-${req.params.id}.pdf"`);
-
-  res.status(200).send(pdfBuffer);
-});
-
 export const issue = asyncHandler(async (req, res) => {
   const result = await workflowService.issue(req, req.params.id);
   sendSuccess(res, result);
@@ -90,14 +80,14 @@ export const history = asyncHandler(async (req, res) => {
   sendSuccess(res, result);
 });
 
-export const createSeries = asyncHandler(async (req, res) => {
-  const result = await workflowService.createSeries(req, req.body);
-  sendSuccess(res, result, 201);
-});
-
 export const listSeries = asyncHandler(async (req, res) => {
   const result = await workflowService.listSeries(req);
   sendSuccess(res, result);
+});
+
+export const createSeries = asyncHandler(async (req, res) => {
+  const result = await workflowService.createSeries(req, req.body);
+  sendSuccess(res, result, 201);
 });
 
 export const updateSeries = asyncHandler(async (req, res) => {
