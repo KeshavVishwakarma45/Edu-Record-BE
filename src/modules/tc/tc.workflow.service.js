@@ -570,7 +570,6 @@ export async function history(req, id) {
             status: log.after.status ?? null,
             rejectionReason: log.after.rejectionReason ?? null,
             cancellationReason: log.after.cancellationReason ?? null,
-            reprintReason: log.after.reason ?? null,
             version: log.after.version ?? null,
             refNo: log.after.refNo ?? null,
             bookSerial: log.after.bookSerial ?? null,

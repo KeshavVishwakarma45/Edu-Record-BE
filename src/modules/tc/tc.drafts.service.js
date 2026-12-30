@@ -20,6 +20,7 @@ import { validateMandatoryClearances } from '../clearance/clearance.service.js';
 import {
   getActorId,
   findTc,
+  ensureSuperAdminReadOnly,
   getLatestStudentResult,
   normalizeYesNo,
   ensureBookSerialAvailable,
@@ -236,6 +237,7 @@ export async function getTCData(req, studentId) {
 // -------------------------------------------------------------------
 
 export async function createTC(req, body) {
+  ensureSuperAdminReadOnly(req);
   const {
     studentId,
     reasonForLeaving = '',
@@ -515,16 +517,6 @@ export async function getTCById(req, id) {
       receivedBy: tc.receivedBy ?? null,
       cancelledAt: tc.cancelledAt ?? null,
       cancellationReason: tc.cancellationReason ?? null,
-      pdfPrintedAt: tc.pdfPrintedAt ?? null,
-      reprintCount: tc.reprintCount ?? 0,
-      printVersions: (tc.printVersions ?? []).map((v) => ({
-        version: v.version,
-        type: v.type,
-        requestedBy: v.requestedBy,
-        printedBy: v.printedBy,
-        printedAt: v.printedAt,
-        reason: v.reason,
-      })),
       approvalHistory: tc.approvalHistory ?? [],
       snapshot: snapshot ?? null,
       createdAt: tc.createdAt,

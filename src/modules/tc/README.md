@@ -28,16 +28,6 @@ TCs can be cancelled. The TC's Ref number and book serial remain on the cancelle
 never returned to the counter. If an issued TC is cancelled, the student's previous status is
 restored from the approval snapshot only when the Student Master still points to that exact TC.
 
-## PDF templates
-
-`src/templates/tc-ssism.html` and `src/templates/tc-ssec.html` use local Noto fonts. The renderer
-uses Puppeteer's headless shell with its sandbox enabled, JavaScript disabled, and all network
-requests blocked. The PDF route requires `tc.issue`, is rate-limited, reuses one sandboxed browser, runs at most two jobs concurrently and caps the waiting queue at ten jobs. The install config skips the full Chrome download and keeps Puppeteer's headless shell.
-
-The Character Certificate paragraph in the starter templates is provisional. Replace it with the
-exact approved SRS section 6 wording and verify the physical book layout, logo, seal and Principal
-signature with the institute before production issue.
-
 ## Code-review migration
 
 Before deploying the TC numeric `bookSerial` field and the active-TC / inward expected-row unique indexes, back up the database and run `npm run migrate:shivam-fixes` against staging. The migration refuses to renumber duplicate official records; duplicate groups must be reviewed manually.

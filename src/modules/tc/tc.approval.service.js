@@ -15,6 +15,7 @@ import {
   findTc,
   checkMandatoryClearances,
   getLatestStudentResult,
+  ensureSuperAdminReadOnly,
 } from './tc.helpers.js';
 import { Affiliation } from '../institutes/affiliation.model.js';
 import { University } from '../institutes/university.model.js';
@@ -23,6 +24,8 @@ import { ClearanceApplication } from '../clearance/clearanceApplication.model.js
 const ENTITY = 'tc';
 
 export async function approve(req, id) {
+  ensureSuperAdminReadOnly(req);
+
   return withTransaction(async (session) => {
     const tc = await findTc(req, id, session);
 

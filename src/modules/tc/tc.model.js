@@ -90,27 +90,6 @@ const tcSchema = new mongoose.Schema(
       default: [],
     },
 
-    reprintCount: {
-      type: Number,
-      default: 0,
-      min: 0,
-    },
-
-    printVersions: {
-      type: [
-        {
-          version: { type: Number, required: true },
-          type: { type: String, enum: ['ORIGINAL', 'REPRINT'], required: true },
-          requestedBy: { type: ObjectId, ref: 'User', default: null },
-          printedBy: { type: ObjectId, ref: 'User', default: null },
-          printedAt: { type: Date, required: true },
-          reason: { type: String, trim: true, default: null },
-          snapshot: { type: Mixed, default: null },
-        },
-      ],
-      default: [],
-    },
-
     status: {
       type: String,
       enum: TC_STATUS_LIST,
@@ -195,17 +174,6 @@ const tcSchema = new mongoose.Schema(
 
     issuedAt: {
       type: Date,
-      default: null,
-    },
-
-    pdfPrintedAt: {
-      type: Date,
-      default: null,
-    },
-
-    pdfPrintedBy: {
-      type: ObjectId,
-      ref: 'User',
       default: null,
     },
 
